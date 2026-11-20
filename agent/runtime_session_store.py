@@ -72,6 +72,16 @@ class WorkerPersistenceError(RuntimeError):
     pass
 
 
+# Sticky store failures that mean the OWNER stopped answering (no receipt in time, no endpoint),
+# not that this worker's writes were refused: the turn failed for a reason outside the card.
+OWNER_SIDE_FAILURES = frozenset({'worker_receipt_timeout', 'owner_unavailable'})
+
+
+def owner_side_failure(store) -> bool:
+    """True when ``store`` (a worker's session store) holds an owner-side sticky failure."""
+    return getattr(store, 'failure', None) in OWNER_SIDE_FAILURES
+
+
 class WorkerRPCRefused(WorkerPersistenceError):
     """Refused before the request left this process, so nothing reached the owner.
 
