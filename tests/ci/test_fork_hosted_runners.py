@@ -265,6 +265,71 @@ def test_matrix_include_lanes_split_by_their_own_runner():
     assert env["HERMES_TEST_WORKERS"] == "${{ matrix.marker == 'windows' && '2' || '' }}"
 
 
+OS_LANES_WORKERS = """\
+jobs:
+  os:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - name: macOS-only tests
+            runner: blacksmith-12vcpu-macos-latest
+            marker: macos
+            workers: '16'
+          - name: Windows-only tests
+            runner: blacksmith-16vcpu-windows-2025
+            marker: windows
+            workers: '16'
+    steps:
+      - name: Run ${{ matrix.marker }} tests
+        run: scripts/run_tests.sh --files "$FILES"
+        env:
+          HERMES_TEST_WORKERS: ${{ matrix.workers }}
+"""
+
+
+def test_matrix_lanes_carrying_their_own_workers_keep_upstreams_per_core_load():
+    """A lane naming its workers in the matrix splits by its runner, its workers scaled per core."""
+    data = _yaml(_rewrite(OS_LANES_WORKERS))
+    job = data["jobs"]["os"]
+    lanes = job["strategy"]["matrix"]["include"]
+    mac = [lane for lane in lanes if lane["marker"] == "macos"]
+    win = [lane for lane in lanes if lane["marker"] == "windows"]
+    # 16 workers on 12 vCPUs is 4 on macos-latest's 3, across 12 // 3 = 4 slices.
+    assert [lane["slice"] for lane in mac] == [f"{i}/4" for i in range(1, 5)]
+    assert [lane["name"] for lane in mac] == [f"macOS-only tests ({i}/4)" for i in range(1, 5)]
+    assert {lane["workers"] for lane in mac} == {"4"}
+    # 16 workers on 16 vCPUs is 4 on windows-latest's 4, across 16 // 4 = 4 slices.
+    assert [lane["slice"] for lane in win] == [f"{i}/4" for i in range(1, 5)]
+    assert {lane["workers"] for lane in win} == {"4"}
+    assert {lane["runner"] for lane in win} == {"windows-latest"}
+    env = job["steps"][0]["env"]
+    assert env["HERMES_TEST_WORKERS"] == "${{ matrix.workers }}"
+    assert env["HERMES_TEST_SLICE"] == "${{ matrix.slice || '' }}"
+    assert _rewrite(_rewrite(OS_LANES_WORKERS)) == _rewrite(OS_LANES_WORKERS)
+
+
+def test_the_committed_os_lanes_keep_upstreams_per_core_load():
+    """Each committed OS lane runs upstream's workers per core, across runner-ratio slices."""
+    mod = _load()
+    path = ROOT / ".github" / "workflows" / "tests-os.yml"
+    upstream = _yaml(mod.source_text(ROOT, path, mod.upstream_base(ROOT)))
+    committed = _yaml(path.read_text(encoding="utf-8"))
+    hosted = {"macos": 3, "windows": 4}
+    lanes = committed["jobs"]["os-tests"]["strategy"]["matrix"]["include"]
+    for up in upstream["jobs"]["os-tests"]["strategy"]["matrix"]["include"]:
+        sized = re.search(r"blacksmith-(\d+)vcpu-", up["runner"])
+        if not sized or "workers" not in up:
+            continue
+        vcpus, cores = int(sized[1]), hosted[up["marker"]]
+        mine = [lane for lane in lanes
+                if lane["marker"] == up["marker"] and lane["name"].startswith(up["name"])]
+        assert len(mine) == vcpus // cores, up["name"]
+        assert {lane["workers"] for lane in mine} == {
+            str(max(1, round(int(up["workers"]) * cores / vcpus)))}, up["name"]
+
+
 def test_sizing_annotates_upstreams_value_and_is_idempotent():
     mod = _load()
     once = _rewrite(SLICED)
@@ -465,6 +530,64 @@ def test_the_crash_cell_journey_lands_in_the_slice_that_checks_its_manifest():
     files = _discover_files([ROOT / "tests" / "e2e" / "core" / "windows_update"])
     held = _slice_files(files, index, count, {}, ROOT)
     assert "test_crash_cells.py" in {f.name for f in held}
+
+
+def test_timing_bound_guards_leave_the_sliced_suite_for_one_single_worker_job():
+    """The sliced suite deselects tests/timing_bound.txt; one job runs exactly those tests with
+    one worker, so a wall-clock bound never shares the runner's cores with another test file."""
+    mod = _load()
+    out = _rewrite(SLICED)
+    jobs = _yaml(out)["jobs"]
+    sliced = jobs["test"]["steps"][0]
+    assert sliced["run"] == "scripts/run_tests.sh -- --timing-bound=exclude"
+    assert f"# {mod.TIMEOUT_MARK} just test-all" in out
+    lone = jobs["test-timing-bound"]
+    assert lone["runs-on"] == "ubuntu-latest"
+    assert "strategy" not in lone and "matrix.slice" not in str(lone)
+    step = lone["steps"][0]
+    assert step["run"] == ("scripts/run_tests.sh $(grep -o '^tests/[^:]*' tests/timing_bound.txt"
+                           " | sort -u) -- --timing-bound=only")
+    assert step["env"]["HERMES_TEST_WORKERS"] == 1
+    assert step["env"]["KEEP"] == 3
+    assert "HERMES_TEST_SLICE" not in step["env"]
+    assert list(jobs) == ["test", "test-timing-bound"]
+    assert _rewrite(out) == out
+
+
+def test_the_timing_bound_job_drops_steps_keyed_by_slice():
+    """A step that names its slice (the per-slice duration cache key) has no slice to name."""
+    job = SLICED + """\
+      - name: Save per-file duration cache (main only)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: test-durations-${{ github.run_id }}-${{ matrix.slice }}
+      - name: Check the checkout is clean
+        uses: ./.github/actions/check-clean-worktree
+"""
+    lone = _yaml(_rewrite(job))["jobs"]["test-timing-bound"]
+    assert [s["name"] for s in lone["steps"]] == ["Run tests", "Check the checkout is clean"]
+
+
+def test_timing_bound_guards_stay_in_a_suite_on_a_small_runner():
+    out = _rewrite(SLICED.replace("blacksmith-32vcpu", "blacksmith-4vcpu"))
+    assert "timing-bound" not in out
+    assert "run: just test-all\n" in out
+
+
+def test_the_committed_timing_bound_job_runs_every_listed_file(tmp_path):
+    """The job's file selection, run as the runner's shell runs it, is the list's set of files."""
+    sys.path.insert(0, str(ROOT))
+    from tests._fixtures import timing_bound
+
+    tests = _yaml((ROOT / ".github" / "workflows" / "tests.yml").read_text())
+    step = next(s for s in tests["jobs"]["test-timing-bound"]["steps"] if s.get("name") == "Run tests")
+    assert step["env"]["HERMES_TEST_WORKERS"] == 1
+    pick = re.search(r"\$\((.*)\)", step["run"])
+    assert pick and step["run"].endswith("-- --timing-bound=only")
+    ran = subprocess.run(["bash", "-c", pick[1]], cwd=ROOT, capture_output=True, text=True, check=True)
+    assert ran.stdout.split() == sorted({i.split("::", 1)[0] for i in timing_bound.listed()})
+    run = next(s for s in tests["jobs"]["test"]["steps"] if s.get("name") == "Run tests")["run"]
+    assert run == "scripts/run_tests.sh -- --timing-bound=exclude"
 
 
 def test_the_committed_tree_is_the_rewrite_of_upstreams_workflows(tmp_path):
