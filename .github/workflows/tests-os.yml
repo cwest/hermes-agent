@@ -362,9 +362,13 @@ jobs:
     # (tests/hermes_cli/test_local_runtime_processes.py) failed in 2 of 7 runs.
     # Separated from os-tests so pull requests outside ARM64 paths skip it while
     # push, dispatch, and release runs still execute it.
-    name: Windows-only tests (arm64)
+    name: Windows-only tests (arm64) (${{ matrix.slice }}/4)
     if: inputs.windows_arm64
     runs-on: windows-11-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 2, 3, 4]  # fork: hosted runner; upstream one job
     timeout-minutes: 180  # fork: hosted runner; upstream 60
     steps:
       - name: Checkout code
@@ -429,6 +433,7 @@ jobs:
             -m "platforms and not integration" \
             -v --tb=short
         env:
+          HERMES_TEST_SLICE: ${{ matrix.slice }}/4  # fork: hosted runner; upstream one job
           HERMES_TEST_WORKERS: '4'  # fork: hosted runner; upstream '16'
           OPENROUTER_API_KEY: ''
           OPENAI_API_KEY: ''
@@ -469,12 +474,16 @@ jobs:
     # files spawn their own trees and must not share interpreter state. No retries: a
     # Windows race that passes on retry is still a race. Tracked Windows bugs are strict
     # xfails (per-file KNOWN tables), so a fix turns this job red until the entry goes.
-    name: Windows E2E (real processes)
+    name: Windows E2E (real processes) (${{ matrix.slice }}/2)
     if: inputs.e2e
     # Seven files, six at a time, each spawning process trees; on the 4-vCPU image the
     # suite step took 153-171 s (job 4.7-5.6 min), on 32 cores 124 s (job 3.1 min). 8 cores
     # measured as fast as 32 (job 3.4 vs 3.45 min).
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 2]  # fork: hosted runner; upstream one job
     timeout-minutes: 75  # fork: hosted runner; upstream 25
     steps:
       - name: Checkout code
@@ -496,6 +505,7 @@ jobs:
           scripts/run_tests.sh tests/e2e/core/windows/ -- \
             -m "platforms and integration" -v --tb=short -rA
         env:
+          HERMES_TEST_SLICE: ${{ matrix.slice }}/2  # fork: hosted runner; upstream one job
           HERMES_E2E_STRICT_ACCEPTANCE: ${{ inputs.strict_acceptance }}
           HERMES_TEST_WORKERS: '3'  # fork: hosted runner; upstream '6'
           HERMES_TEST_FILE_TIMEOUT: '900'
