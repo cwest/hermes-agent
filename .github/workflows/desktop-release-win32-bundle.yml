@@ -56,9 +56,9 @@ env:
 jobs:
   validate:
     name: Verify Windows bundle claim
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     environment: release-signing
-    timeout-minutes: 10
+    timeout-minutes: 30  # fork: hosted runner; upstream 10
     permissions:
       contents: read
     outputs:
@@ -69,7 +69,7 @@ jobs:
       legacy-commit-build: ${{ steps.admission.outputs.legacy-commit-build || 'false' }}
       public-root: ${{ steps.admission.outputs.public-root }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a  # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -106,10 +106,10 @@ jobs:
     needs: [validate]
     if: >-
       !cancelled() && needs.validate.result == 'success' && needs.validate.outputs.sha != ''
-    runs-on: blacksmith-32vcpu-windows-2025
+    runs-on: windows-latest
     environment: release-signing
     cache-mode: read
-    timeout-minutes: 45
+    timeout-minutes: 135  # fork: hosted runner; upstream 45
     outputs:
       receipt-url: ${{ steps.receipt.outputs.receipt-url }}
       receipt-sha256: ${{ steps.receipt.outputs.receipt-sha256 }}
@@ -137,7 +137,7 @@ jobs:
     steps:
       # Full checkout: stage-msixbundle.mjs imports ./msix-shared.mjs and the
       # job runs it with no checkout at all today — ERR_MODULE_NOT_FOUND.
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a  # v7.0.1
         with:
           # Commit-claim assembly/receipt code stays at the trusted controller
           # so pre-PR commits remain compatible and unreviewed commits never own assembly code.
@@ -182,7 +182,7 @@ jobs:
       # 1.1-2.5 min since the ranged parallel fetch (6ff9f2707a); a slow runner crawling through
       # the 8.9 GB used to hold the job to its 45-minute timeout before anyone could rerun it.
       - name: Retrieve Windows packages from R2
-        timeout-minutes: 15
+        timeout-minutes: 45  # fork: hosted runner; upstream 15
         shell: bash
         env:
           RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}

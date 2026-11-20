@@ -35,7 +35,7 @@ concurrency:
 jobs:
   decide:
     name: Decide trusted-tier approval
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       # The default branch, never the PR head: only the gate's own script is needed.

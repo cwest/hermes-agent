@@ -38,16 +38,16 @@ env:
 jobs:
   validate:
     name: Verify publication claim custody
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     environment: release-signing
-    timeout-minutes: 10
+    timeout-minutes: 30  # fork: hosted runner; upstream 10
     permissions:
       contents: read
     outputs:
       sha: ${{ steps.admission.outputs.sha }}
       archive-tag: ${{ steps.admission.outputs.archive-tag }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a  # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -71,9 +71,9 @@ jobs:
   stable-publish:
     name: Verify published candidate files
     needs: validate
-    runs-on: blacksmith-32vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     environment: release-signing
-    timeout-minutes: 90
+    timeout-minutes: 270  # fork: hosted runner; upstream 90
     env:
       RELEASE_TAG: ${{ inputs.tag }}
       RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
@@ -85,7 +85,7 @@ jobs:
       CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
       CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a  # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.sha }}
       - uses: ./.github/actions/setup-pm
@@ -106,9 +106,9 @@ jobs:
     # The Store is not a release gate: a failed submission leaves the release publishable
     # and the summary names the Store package for a manual Partner Center upload.
     continue-on-error: true
-    runs-on: blacksmith-32vcpu-windows-2025
+    runs-on: windows-latest
     environment: release-signing
-    timeout-minutes: 60
+    timeout-minutes: 180  # fork: hosted runner; upstream 60
     env:
       RELEASE_TAG: ${{ inputs.tag }}
       RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
@@ -121,7 +121,7 @@ jobs:
       MS_STORE_CLIENT_SECRET: ${{ secrets.MS_STORE_CLIENT_SECRET }}
       MS_STORE_PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a  # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.sha }}
       - uses: ./.github/actions/setup-pm
@@ -157,9 +157,9 @@ jobs:
     name: Stable bundle publish phase completed
     if: always()
     needs: [validate, stable-publish, stable-store]
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a  # v7.0.1
         with:
           ref: ${{ github.sha }}
       - name: Require publish verification
