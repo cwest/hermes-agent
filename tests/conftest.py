@@ -284,6 +284,11 @@ from tests._fixtures.fake_llm import _module_fake_llm, fake_llm  # fixture regis
 from tests._fixtures.hermes_home import hermes_home  # fixture registers here
 from tests._fixtures.model_peer import model_peer  # fixture registers here
 from tests._fixtures.platform_gating import _platforms_gate_reason, _reject_contradictory_platform_marks
+from tests._fixtures import timing_bound as _timing_bound
+
+
+def pytest_addoption(parser):
+    _timing_bound.addoption(parser)
 from tests._fixtures.pooled_hooks import (
     flush_pooled_report,
     maybe_shuffle_items,
@@ -1372,6 +1377,7 @@ def _configure_hypothesis(config) -> None:
 def pytest_configure(config):
     """Register markers used by hermetic conftest."""
     _relocate_basetemp_outside_operator_home(config)
+    _timing_bound.configure(config)
     _stop_in_process_servers_fast()
     _leaked_pythonpath = _drop_hermes_exported_pythonpath()
     if _leaked_pythonpath:
@@ -1537,6 +1543,7 @@ def pytest_collection_modifyitems(config, items):
     skip is diagnosable rather than mysterious.
     """
     _reject_contradictory_platform_marks(items)
+    _timing_bound.modifyitems(config, items)
 
     # platforms() gating: skip items whose specs exclude this host. The skip
     # markers (not -m expressions) are the authoritative host filter on
