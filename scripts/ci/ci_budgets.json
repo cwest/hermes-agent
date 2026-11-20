@@ -9,7 +9,7 @@
     { "pattern": "Run tests (*/*)", "max_s": 390 },
     { "pattern": "macOS-only tests", "max_s": 480 },
     { "pattern": "Windows-only tests", "max_s": 350 },
-    { "pattern": "Windows-only tests (arm64)", "max_s": 570 },
+    { "pattern": "Windows-only tests (arm64)*", "max_s": 570 },
     { "pattern": "Catalog tests", "max_s": 430 },
     { "pattern": "docs-site-checks", "max_s": 300 },
     { "pattern": "cargo test (bootstrap installer)", "max_s": 180 },
