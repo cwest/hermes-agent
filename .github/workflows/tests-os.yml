@@ -95,19 +95,51 @@ jobs:
           # 16 workers on 12 vCPU: with 12 the VM idles ~22% (files wait on child
           # processes and sockets); 16 cut the test step 162 -> 139 s (median of 7 runs
           # each), and 20 was no faster (3 runs).
-          - name: macOS-only tests
+          - name: macOS-only tests (1/4)
             runner: macos-latest
             marker: macos
-            workers: '16'
+            workers: '4'  # fork: hosted runner; upstream '16'
+            slice: 1/4  # fork: hosted runner; upstream 1/1
+          - name: macOS-only tests (2/4)
+            runner: macos-latest
+            marker: macos
+            workers: '4'  # fork: hosted runner; upstream '16'
+            slice: 2/4  # fork: hosted runner; upstream 1/1
+          - name: macOS-only tests (3/4)
+            runner: macos-latest
+            marker: macos
+            workers: '4'  # fork: hosted runner; upstream '16'
+            slice: 3/4  # fork: hosted runner; upstream 1/1
+          - name: macOS-only tests (4/4)
+            runner: macos-latest
+            marker: macos
+            workers: '4'  # fork: hosted runner; upstream '16'
+            slice: 4/4  # fork: hosted runner; upstream 1/1
           # 16 vCPU (16 workers, as on 32): the job takes ~4 min instead of ~3.2, still
           # ~2 min ahead of the slowest required jobs, for half the price per minute.
           # Not more workers than cores: these files spawn nested PowerShell trees, and
           # CPU-count parallelism already starves cold child startup before the
           # fixture's idle deadline.
-          - name: Windows-only tests
+          - name: Windows-only tests (1/4)
             runner: windows-latest
             marker: windows
-            workers: '16'
+            workers: '4'  # fork: hosted runner; upstream '16'
+            slice: 1/4  # fork: hosted runner; upstream 1/1
+          - name: Windows-only tests (2/4)
+            runner: windows-latest
+            marker: windows
+            workers: '4'  # fork: hosted runner; upstream '16'
+            slice: 2/4  # fork: hosted runner; upstream 1/1
+          - name: Windows-only tests (3/4)
+            runner: windows-latest
+            marker: windows
+            workers: '4'  # fork: hosted runner; upstream '16'
+            slice: 3/4  # fork: hosted runner; upstream 1/1
+          - name: Windows-only tests (4/4)
+            runner: windows-latest
+            marker: windows
+            workers: '4'  # fork: hosted runner; upstream '16'
+            slice: 4/4  # fork: hosted runner; upstream 1/1
     steps:
       # macOS has no Blacksmith git mirror (Linux and Windows do), so a plain checkout
       # downloads the whole depth-1 tree from GitHub: 12-80 s, ~20 s typical. Seeding
@@ -326,6 +358,7 @@ jobs:
             -m "platforms and not integration" \
             -v --tb=short
         env:
+          HERMES_TEST_SLICE: ${{ matrix.slice || '' }}  # fork: hosted runner; upstream one job per lane
           # Per row: see the matrix comments.
           HERMES_TEST_WORKERS: ${{ matrix.workers }}
           # Belt-and-suspenders with tests/conftest.py's env blanking: no
