@@ -228,7 +228,9 @@ def test_only_auth_and_publish_use_an_environment():
 
 def test_pr_code_is_built_only_on_the_blacksmith_runner():
     runners = {name: spec.get("runs-on") for name, spec in jobs().items()}
-    assert runners.get("build") == "blacksmith-8vcpu-ubuntu-2404"
+    # Upstream targets Blacksmith; the fork's regenerated tree targets its GitHub-hosted
+    # equivalent (scripts/ci/fork_hosted_runners.py).
+    assert runners.get("build") in ("blacksmith-8vcpu-ubuntu-2404", "ubuntu-latest")
     assert runners and {name: r for name, r in runners.items() if name != "build"} == {
         name: "ubuntu-24.04" for name in runners if name != "build"}
 

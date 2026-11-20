@@ -122,8 +122,11 @@ def test_linux_smokes_are_diagnostic_and_require_a_staged_candidate():
     smoke_wf = hermes_yaml.safe_load((ROOT / ".github/workflows/desktop-bundle-smoke.yml").read_text(encoding="utf-8-sig"))
     smoke_job_def = smoke_wf["jobs"]["smoke"]
     assert smoke_job_def["continue-on-error"] == "${{ inputs.platform == 'linux' && inputs.diagnostic == true }}"
-    assert "blacksmith-4vcpu-ubuntu-2404-arm" in smoke_job_def["runs-on"]
-    assert "blacksmith-4vcpu-ubuntu-2404" in smoke_job_def["runs-on"]
+    # Upstream targets Blacksmith; the fork's regenerated tree targets their GitHub-hosted
+    # equivalents (scripts/ci/fork_hosted_runners.py). Either way: one arm and one x64 runner.
+    assert ("blacksmith-4vcpu-ubuntu-2404-arm" in smoke_job_def["runs-on"]
+            or "ubuntu-24.04-arm" in smoke_job_def["runs-on"])
+    assert re.search(r"blacksmith-4vcpu-ubuntu-2404(?!-arm)|ubuntu-latest", smoke_job_def["runs-on"])
 
     for target, smoke_name in smokes.items():
         build_name = builds[target]
