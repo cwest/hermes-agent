@@ -30,7 +30,7 @@ concurrency:
 jobs:
   core:
     name: Desktop core E2E (Linux, ${{ matrix.shard }}/${{ strategy.job-total }})
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     # Each shard stops after 5 failures (maxFailures); this bound is for a hang.
     timeout-minutes: 40
     strategy:
@@ -38,7 +38,7 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a  # v7.0.1
         with:
           ref: ${{ inputs.commit }}
 
