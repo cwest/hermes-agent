@@ -16,6 +16,9 @@ from typing import Any, Optional
 
 from hermes_time import get_timezone
 
+# ``unblocked`` payload ``source`` of a deadline wake: the one unblock that wakes the origin.
+WAKE_SOURCE = "scheduled_until"
+
 # The marker grammar ``kanban_schedule`` documents. Explicit rather than
 # permissive: a near-miss spelling must never turn a timed park into one nobody
 # wakes, and a stated time must never be cut down to its date (that would wake
@@ -148,7 +151,7 @@ def wake_due_scheduled(conn: sqlite3.Connection, now: int) -> int:
         )
         _kb._append_event(conn, task_id, "unblocked", {
             "reason": "scheduled deadline elapsed", "status": landing,
-            "deadline": row["scheduled_until"],
+            "deadline": row["scheduled_until"], "source": WAKE_SOURCE,
         })
     return len(rows)
 
