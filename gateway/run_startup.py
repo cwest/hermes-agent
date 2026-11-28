@@ -109,6 +109,9 @@ class GatewayStartupMixin:
     _startup_parked_platforms: bool = False
     # A startup platform failure was a live foreign token/profile holder (exit 78 when nothing else runs).
     _startup_ownership_conflict: bool = False
+    # A client's own ``--idle-exit`` start with no supervisor (``gateway.run_idle_exit``): it yields a
+    # contested listener port instead of retrying into it.
+    _unmanaged_idle_exit: bool = False
     # A secondary-profile platform is queued to retry once the gateway runs: exiting 78 would strand it.
     _startup_secondary_retry_queued: bool = False
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import errno
 import hashlib
 import hmac
 import json
@@ -305,6 +306,16 @@ class WebhookAdapter(BasePlatformAdapter):
             self._runner = None
             logger.error("[webhook] Could not bind %s:%d: %s. Set a different host or port in config.yaml under "
                          "platforms.webhook.extra.", self._host or "all IPv4+IPv6 interfaces", self._port, exc)
+            if exc.errno == errno.EADDRINUSE and getattr(self.gateway_runner, "_unmanaged_idle_exit", False):
+                # A gateway a client auto-started for a throwaway home (a copied config) must not
+                # retry into a port the home's real gateway owns: a retry lands in that gateway's
+                # restart window and keeps the port. A retried bind also counts as messaging work,
+                # so the throwaway gateway never retires.
+                self._set_fatal_error(
+                    "webhook_port_in_use",
+                    f"Port {self._port} is held by another process; this auto-started gateway does not "
+                    f"contend for it. Set platforms.webhook.extra.port to a free port to serve webhooks here.",
+                    retryable=False)
             return False
         from gateway.platforms.shared_ingress import listener_base_url
         self._mark_connected(listener_base=listener_base_url(self._host, self._port))
