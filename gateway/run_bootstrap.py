@@ -1030,6 +1030,10 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         # ``--replace`` is explicit startup authority, not a durable reconnect policy: GatewayRunner scopes
         # it to cold adapter connects and clears it before the background reconnect watcher starts.
         runner._platform_lock_takeover_on_start = bool(replace)
+        # Before any adapter connects: an unmanaged idle-exit gateway parks a listener port another
+        # process holds instead of retrying into it (that process's restart window).
+        from gateway.run_idle_exit import is_unmanaged_idle_exit_launch
+        runner._unmanaged_idle_exit = is_unmanaged_idle_exit_launch(idle_exit)
 
         # Unexpected signals exit non-zero so service managers revive us; planned stops write a marker first.
         _signal_initiated_shutdown = [False]
