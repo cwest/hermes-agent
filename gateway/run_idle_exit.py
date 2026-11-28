@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import sqlite3
 import time
 from pathlib import Path
@@ -70,6 +71,16 @@ def attached_client(runner):
         note_client_activity(runner)
 
 
+def _parked_platforms() -> set[str]:
+    """Launch-profile platforms THIS process published as ``fatal``: parked after a non-retryable
+    error (a listener port another process holds), so nothing will ever reconnect them. An entry an
+    earlier process left in the status file proves nothing about this one."""
+    from gateway.status import read_runtime_status
+    platforms = (read_runtime_status() or {}).get("platforms") or {}
+    return {name for name, entry in platforms.items()
+            if isinstance(entry, dict) and entry.get("state") == "fatal" and entry.get("writer_pid") == os.getpid()}
+
+
 def _messaging_busy(runner) -> str | None:
     from gateway.config import Platform
     live = list(getattr(runner, "adapters", None) or {})
@@ -80,8 +91,12 @@ def _messaging_busy(runner) -> str | None:
     live.extend(getattr(runner, "_failed_platforms", None) or {})
     config = getattr(runner, "config", None)
     from gateway.run_sessions_only import runner_sessions_only
-    if config is not None and not runner_sessions_only(runner):  # sessions only: configured is never connected
-        live.extend(p for p, cfg in config.platforms.items() if getattr(cfg, "enabled", False))
+    enabled = ([p for p, cfg in config.platforms.items() if getattr(cfg, "enabled", False)]
+               if config is not None and not runner_sessions_only(runner) else [])  # sessions only: configured is never connected
+    if enabled:
+        # Neither connected nor queued: either still starting (counts) or parked (does not).
+        parked = _parked_platforms()
+        live.extend(p for p in enabled if p in live or getattr(p, "value", str(p)) not in parked)
     live = {getattr(p, 'value', str(p)) for p in live if p != Platform.LOCAL}  # LOCAL never holds the gateway
     return f"messaging {sorted(live)}" if live else None
 
@@ -279,12 +294,18 @@ async def unmanaged_idle_exit_watcher(runner) -> None:
             return
 
 
+def is_unmanaged_idle_exit_launch(idle_exit: bool) -> bool:
+    """An ``--idle-exit`` launch no supervisor owns: it retires once idle and yields contested
+    listener ports (``GatewayRunner._unmanaged_idle_exit``) instead of retrying into them."""
+    from gateway.control_socket import _detect_supervisor
+    return idle_exit and _detect_supervisor() == "manual"
+
+
 def arm_unmanaged_idle_exit(runner) -> bool:
     """Start the watcher for an ``--idle-exit`` launch that no supervisor owns. Returns whether it armed."""
     from gateway.control_socket import _detect_supervisor
-    supervisor = _detect_supervisor()
-    if supervisor != "manual":
-        logger.info("Auto-started gateway idle exit not armed: supervised by %s", supervisor)
+    if not is_unmanaged_idle_exit_launch(True):
+        logger.info("Auto-started gateway idle exit not armed: supervised by %s", _detect_supervisor())
         return False
     note_client_activity(runner)
     runner._spawn_supervised(lambda: unmanaged_idle_exit_watcher(runner), "unmanaged_idle_exit_watcher")
