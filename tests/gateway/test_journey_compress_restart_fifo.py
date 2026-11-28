@@ -194,11 +194,16 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
         order = [r['text'] for r in peer.requests if r['model'] == 'original' and r['text'] in FOLLOWERS]
         assert order == list(FOLLOWERS), order
         assert executed(compacting['text'][:12]) == before['compacting_requests'], 'compacted turn replayed'
+        # The compacted middle is whatever the root holds that its continuation does not carry verbatim.
+        # Which turn compacts first moves with the system prompt's size (host paths, kernel, toolchain
+        # probe), so read it from the store rather than naming a PRESSURE_n.
+        kept = {c for _, _, c in before['compacted']}
+        compacted = [c for _, _, c in transcript(sid) if c not in kept]
+        assert compacted, 'compression summarized nothing'
         for name in FOLLOWERS:
             wire = next(r['wire'] for r in peer.requests if r['text'] == name)
-            # protect_first_n keeps PRESSURE_0 verbatim; the compacted middle is only inside the summary.
             turns = [str(m.get('content', '')) for m in json.loads(wire)]
-            assert 'SUMMARY_RETAINED_FACTS' in wire and not any(t.startswith('PRESSURE_1 ') for t in turns), name
+            assert 'SUMMARY_RETAINED_FACTS' in wire and not set(compacted) & set(turns), name
         settled = admissions()
         assert {r['target_session_id'] for r in settled} == {sid}
         assert [r['request_id'] for r in settled][-3:] == list(FOLLOWERS)
