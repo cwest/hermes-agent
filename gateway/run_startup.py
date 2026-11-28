@@ -108,6 +108,9 @@ class GatewayStartupMixin:
     _startup_parked_platforms: bool = False
     # A startup platform failure was a live foreign token/profile holder (exit 78 when nothing else runs).
     _startup_ownership_conflict: bool = False
+    # A client's own ``--idle-exit`` start with no supervisor (``gateway.run_idle_exit``): it yields a
+    # contested listener port instead of retrying into it.
+    _unmanaged_idle_exit: bool = False
 
     def _serving_state(self) -> str:
         return "degraded" if self._startup_parked_platforms else "running"
