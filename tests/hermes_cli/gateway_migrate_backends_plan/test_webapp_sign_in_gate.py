@@ -119,6 +119,21 @@ def test_a_non_loopback_bind_without_a_provider_blocks(home, capsys, monkeypatch
     assert "0.0.0.0" in blocker and "dashboard password" in blocker
 
 
+def test_a_non_loopback_bind_with_a_public_url_offers_only_a_fix_that_clears_it(home, capsys, monkeypatch):
+    """A loopback webapp.public_url cannot clear a gate the wildcard bind engages, so the plan never offers it."""
+    _home_config(home, "webapp:\n  public_url: https://example.test\n")
+    host = _unauthenticated_loopback_backend(home, monkeypatch)
+    host.bind = "0.0.0.0"
+    host.argv = [a if a != "127.0.0.1" else "0.0.0.0" for a in host.argv]
+
+    code, out = _plan(host, capsys)
+
+    assert code == engine.EXIT_BLOCKED
+    [blocker] = _gate_blockers(out)
+    assert "0.0.0.0" in blocker and "dashboard password" in blocker
+    assert "loopback address (`" not in blocker and "config set webapp.public_url" not in blocker
+
+
 def test_providers_the_old_backend_listed_count(home, capsys, monkeypatch):
     """A gated old backend that listed its providers proved one registers in this home (a plugin of its own
     included), so the gateway's gate finds it too."""

@@ -1010,12 +1010,14 @@ def _sign_in_gate(plan: BackendPlan, host, cfg: dict) -> None:
     gateway refuses to serve the Webapp, so the move could only fail its check and roll back."""
     from hermes_cli.web_server_boundary import public_hosts_engage_gate, public_url_hosts, should_require_auth
     settings = host.migrated_webapp_settings(plan.config_writes())
+    bind_engages = should_require_auth(settings.host)
     url_engages = public_hosts_engage_gate(public_url_hosts(settings.public_url))
-    if not (should_require_auth(settings.host) or url_engages) or _sign_in_configured(plan, host, cfg):
+    if not (bind_engages or url_engages) or _sign_in_configured(plan, host, cfg):
         return
     hermes = hermes_command(plan.home, powershell=plan.powershell)
     password = f"set a sign-in password (`{hermes} dashboard password`) or configure another sign-in provider"
-    if url_engages:
+    # A non-loopback bind engages the gate whatever webapp.public_url says, so a loopback URL is no fix there.
+    if url_engages and not bind_engages:
         local = _loopback_public_url((settings.host, settings.port))
         why = f"webapp.public_url is {settings.public_url}, which is not a loopback address"
         fix = (f"For local-only use, point webapp.public_url at a loopback address (`{hermes} config set "
