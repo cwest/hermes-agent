@@ -37,6 +37,8 @@ class FakeLaunchd:
             raise AssertionError(f"unexpected command {cmd}")
         verb = cmd[1]
         self.calls.append(verb)
+        if len(self.calls) > 500:
+            raise AssertionError(f"launchctl called {len(self.calls)} times without settling: {self.calls[-6:]}")
         rc, stdout = getattr(self, f"_{verb}")(cmd)
         if check and rc:
             raise subprocess.CalledProcessError(rc, cmd, output=stdout, stderr="")
@@ -160,6 +162,41 @@ def test_a_domain_launchctl_print_rejects_is_verified_through_launchctl_list(lau
 
     assert "✓ Service started" in capsys.readouterr().out
     assert "bootstrap" not in fake.calls
+
+
+def _reject_print_and_kickstart(fake):
+    """``print`` and ``kickstart`` exit 125 while ``list`` still sees the label idle (no PID): the job is
+    registered in some domain, but not one this domain-targeted launchctl can manage."""
+    fake._print = lambda cmd: (125, "")
+    real_kickstart = fake._kickstart
+    fake._kickstart = lambda cmd: real_kickstart(cmd) if "bootstrap" in fake.calls else (125, "")
+
+
+def test_kickstart_rejected_for_a_label_list_sees_idle_bootstraps_instead_of_spinning(launchd, capsys):
+    fake = launchd(FakeLaunchd(state="not running"))
+    _reject_print_and_kickstart(fake)
+
+    gateway_cli.launchd_start()
+
+    assert "✓ Service started" in capsys.readouterr().out
+    assert fake.calls.count("kickstart") <= 2
+    assert "bootstrap" in fake.calls and fake.pid is not None
+
+
+def test_kickstart_and_bootstrap_rejected_degrade_to_the_detached_gateway(launchd, monkeypatch, capsys):
+    """A domain that rejects print, kickstart AND bootstrap (macOS 26+) reaches the detached fallback."""
+    fake = launchd(FakeLaunchd(state="not running"))
+    fake._print = fake._kickstart = fake._bootstrap = lambda cmd: (125, "")
+    spawned = []
+    monkeypatch.setattr(gateway_cli, "_write_launchd_unsupported_marker", lambda: None)
+    monkeypatch.setattr(gateway_cli, "_spawn_detached_gateway", lambda: spawned.append(True) or True)
+
+    gateway_cli.launchd_start()
+
+    out = capsys.readouterr().out
+    assert spawned == [True]
+    assert "Started gateway as a background process" in out
+    assert "✓ Service started" not in out
 
 
 @pytest.fixture

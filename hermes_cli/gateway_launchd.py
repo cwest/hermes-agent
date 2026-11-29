@@ -901,7 +901,12 @@ def _drive_launchd_job_running(plist_path: Path, label: str, *, started: bool) -
             except subprocess.CalledProcessError as e:
                 if not _launchd_error_indicates_unloaded(e):
                     raise
-                continue  # unloaded between the print and the kickstart: the next pass bootstraps
+                # Not loaded in this domain: unloaded since the print, or only `launchctl list` (which is
+                # domain-agnostic) still sees the label. Re-probing would repeat the same answer forever.
+                print("↻ launchd job was unloaded; reloading service definition")
+                if not _launchd_bootstrap_and_kickstart(plist_path, label):
+                    return False
+                bootstrapped = True
             kicked = True
             verify_deadline = time.monotonic() + LAUNCHD_START_VERIFY_TIMEOUT
             continue
