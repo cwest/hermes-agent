@@ -536,7 +536,11 @@ service), `--json`.
 
 Exit codes: 0 the move could run, or no old backend serves this home; 2 invalid invocation; 3 blocked
 (the blockers are listed, for example a running turn, an address that matches no backend, a bind the
-gateway would refuse, a public URL it would refuse, or the Webapp already enabled on another address);
+gateway would refuse, a public URL it would refuse, the Webapp already enabled on another address, or a
+Webapp whose sign-in gate would engage with no sign-in provider configured: a `webapp.public_url` that is
+not a loopback address engages it even on a loopback bind, as a non-loopback bind does, and without a
+provider the gateway refuses to serve the Webapp, so point `webapp.public_url` at a loopback address for
+local-only use or set a password with `hermes dashboard password`);
 6 this kind of backend cannot be migrated automatically (Nix, s6 or another container, a systemd
 system unit, Windows, or a host where the gateway cannot be a service). Exit 6 prints the steps to do
 it by hand, one per line, each `hermes` command naming this home (`hermes -p PROFILE ...`; for the default
@@ -635,7 +639,9 @@ gateway as a user service (`hermes gateway install`, which also tries to enable 
 on macOS), stops and disables the old unit (its file is kept; a drop-in `UNIT.d/hermes-migrated.conf` with
 `RestartPreventExitStatus=78` makes a later manual start exit once and stay down), starts the gateway and
 checks every address it now listens on within 300 seconds: `/api/status` answers from the gateway and the
-Webapp page itself is served. A backend you started by hand is stopped by its recorded process ID (only
+Webapp page itself is served. When the new gateway reports the Webapp unavailable instead (its listener
+gave up, for example an auth gate with no sign-in provider), the check fails at once with that reason
+rather than waiting out the 300 seconds. A backend you started by hand is stopped by its recorded process ID (only
 while that ID is still the same process); there is nothing to disable. Any failure puts back what the run
 had changed, and only that: the files, the gateway service exactly as it was, and the old unit with the
 same enablement it had (`enabled`, `enabled-runtime`, `static` or `disabled`). The old backend is started
