@@ -825,21 +825,113 @@ def launchd_start():
         plist_path.parent.mkdir(parents=True, exist_ok=True)
         _gw()._prepare_service_launcher()
         plist_path.write_text(new_plist, encoding="utf-8")
-        if _launchd_bootstrap_and_kickstart(plist_path, label):
+        if _launchd_bootstrap_and_kickstart(plist_path, label) and _drive_launchd_job_running(
+            plist_path, label, started=True
+        ):
             _launchd_ok("✓ Service started")
         return
 
     _gw().refresh_launchd_plist_if_needed()
-    try:
-        _launchctl_kickstart_current(label)
-    except subprocess.CalledProcessError as e:
-        if not _launchd_error_indicates_unloaded(e):
-            raise
-        # Job not loaded in this domain — re-bootstrap the plist and retry.
-        print("↻ launchd job was unloaded; reloading service definition")
-        if not _launchd_bootstrap_and_kickstart(plist_path, label):
-            return
-    _launchd_ok("✓ Service started")
+    if _drive_launchd_job_running(plist_path, label, started=False):
+        _launchd_ok("✓ Service started")
+
+
+# A kickstart's exit code is not an outcome: `launchctl kickstart` exits 0 and does nothing for a job
+# launchd is still tearing down after a bootout (`launchctl print` shows `state = SIGTERMed` and the
+# OLD pid until the process tree exits, up to ExitTimeOut), and the job is gone once that finishes.
+# `bootstrap` during the teardown is EIO. So `gateway start` waits the teardown out, then judges
+# success by a running pid.
+_LAUNCHD_TEARDOWN_STATE = "SIGTERMed"
+LAUNCHD_TEARDOWN_WAIT_TIMEOUT = 75.0  # the plist's ExitTimeOut (60s, the gui-domain clamp) + margin
+LAUNCHD_START_VERIFY_TIMEOUT = 15.0
+_LAUNCHD_START_POLL_INTERVAL = 0.5
+
+
+def _parse_launchd_state_from_print_output(output: str) -> str | None:
+    """The job's ``state = <value>`` from ``launchctl print`` (the first one is the job's own; nested
+    endpoint blocks carry their own ``state`` lines after it)."""
+    for line in output.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("state = "):
+            return stripped[len("state = "):].strip()
+    return None
+
+
+def _launchd_job_state(domain: str, label: str) -> tuple[str | None, int | None]:
+    """``(state, pid)`` for ``domain/label``; ``(None, None)`` when the job is not loaded. A failed
+    ``print`` falls back to domain-agnostic ``launchctl list`` (``print`` fails on some macOS-26
+    per-user domains), which reports registration and pid but no state."""
+    result = subprocess.run(["launchctl", "print", f"{domain}/{label}"], check=False, timeout=10, **_gw()._CAPTURE_TEXT)
+    if result.returncode != 0:
+        result = subprocess.run(["launchctl", "list", label], check=False, timeout=10, **_gw()._CAPTURE_TEXT)
+        if result.returncode != 0:
+            return (None, None)
+        return ("", _gw()._parse_launchd_pid_from_list_output(result.stdout))
+    return (
+        _parse_launchd_state_from_print_output(result.stdout) or "",
+        _gw()._parse_launchd_pid_from_print_output(result.stdout),
+    )
+
+
+def _launchd_start_failed(target: str, why: str) -> None:
+    from hermes_constants import display_hermes_home
+
+    print(f"✗ launchd did not start {target}: {why}")
+    print(f"  Inspect: launchctl print {target}")
+    print(f"  Logs:    tail -n 50 {display_hermes_home()}/logs/gateway.error.log")
+    sys.exit(1)
+
+
+def _drive_launchd_job_running(plist_path: Path, label: str, *, started: bool) -> bool:
+    """Bring ``label`` to a running pid: wait out a teardown in flight, bootstrap an unloaded job,
+    kickstart a loaded idle one, then poll ``launchctl print`` for a pid. True once it runs; False after
+    degrading to a detached process (domain unsupported). Exits 1 when launchd never runs it.
+
+    ``started``: the caller already bootstrapped + kickstarted, so only the verification remains.
+    """
+    domain = _gw()._launchd_domain()
+    target = f"{domain}/{label}"
+    teardown_deadline = time.monotonic() + LAUNCHD_TEARDOWN_WAIT_TIMEOUT
+    verify_deadline = time.monotonic() + LAUNCHD_START_VERIFY_TIMEOUT if started else None
+    bootstrapped = kicked = started
+    announced_teardown = False
+    while True:
+        state, pid = _launchd_job_state(domain, label)
+        now = time.monotonic()
+        if state == _LAUNCHD_TEARDOWN_STATE:
+            if not announced_teardown:
+                print(f"→ launchd is still stopping the previous gateway (PID {pid}); waiting for it to exit...")
+                announced_teardown = True
+            if now >= teardown_deadline:
+                _launchd_start_failed(target, f"the previous job was still stopping after {LAUNCHD_TEARDOWN_WAIT_TIMEOUT:.0f}s")
+        elif pid is not None:
+            return True
+        elif state is None and not bootstrapped:
+            print("↻ launchd job was unloaded; reloading service definition")
+            if not _launchd_bootstrap_and_kickstart(plist_path, label):
+                return False
+            bootstrapped = kicked = True
+            verify_deadline = time.monotonic() + LAUNCHD_START_VERIFY_TIMEOUT
+            continue
+        elif state is not None and not kicked:
+            try:
+                _launchctl_kickstart_current(label)
+            except subprocess.CalledProcessError as e:
+                if not _launchd_error_indicates_unloaded(e):
+                    raise
+                # Not loaded in this domain: unloaded since the print, or only `launchctl list` (which is
+                # domain-agnostic) still sees the label. Re-probing would repeat the same answer forever.
+                print("↻ launchd job was unloaded; reloading service definition")
+                if not _launchd_bootstrap_and_kickstart(plist_path, label):
+                    return False
+                bootstrapped = True
+            kicked = True
+            verify_deadline = time.monotonic() + LAUNCHD_START_VERIFY_TIMEOUT
+            continue
+        elif verify_deadline is not None and now >= verify_deadline:
+            why = "the job is not loaded" if state is None else f"the job is not running (state = {state or 'unknown'})"
+            _launchd_start_failed(target, f"{why} {LAUNCHD_START_VERIFY_TIMEOUT:.0f}s after the start")
+        time.sleep(_LAUNCHD_START_POLL_INTERVAL)
 
 
 def _launchctl_kickstart_current(label: str) -> None:
