@@ -164,7 +164,15 @@ def test_launchd_start_keeps_the_working_plist_instead_of_reporting_a_broken_one
     monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
     monkeypatch.setattr(gw, "_retry_launchctl_bootstrap_until_registered", lambda *a, **k: True)
     monkeypatch.setattr(gw, "_append_launchd_reload_log", lambda msg: None)
-    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: launchctl.append(argv) or subprocess.CompletedProcess(argv, 0))
+
+    def _launchctl(argv, **kw):
+        # A loaded idle job that runs once kickstarted: start verifies by the pid `print` reports.
+        launchctl.append(argv)
+        running = any(a[1] == "kickstart" for a in launchctl)
+        out = "state = running\npid = 4242\n" if running else "state = not running\n"
+        return subprocess.CompletedProcess(argv, 0, stdout=out if argv[1] == "print" else "", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _launchctl)
 
     gw.launchd_start()
 
