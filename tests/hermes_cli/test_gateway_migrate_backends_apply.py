@@ -300,6 +300,10 @@ class FakeHost(SystemHost):
         return {"gateway_state": "running", "auth_required": True, "auth_providers": ["basic"]}
 
     bundle_broken = False
+    webapp_unavailable: Optional[str] = None  # the gateway's webapp-status reason once it gave up on the Webapp
+
+    def webapp_unavailable_reason(self):
+        return self.webapp_unavailable if self.gw["active"] else None
 
     def webapp_page_problem(self, host, port):
         return "GET / answered 404, not the Webapp page" if self.bundle_broken else None

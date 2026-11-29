@@ -941,6 +941,78 @@ def _proposed_webapp(plan: BackendPlan, host) -> None:
                              f"config.yaml and re-run. Nothing changed.")
 
 
+#: The bundled sign-in providers (plugins/dashboard_auth/*): the keys ``plugins.disabled`` may name each by,
+#: and when its ``_settings`` registers it, from the setting *read* (env first, then config.yaml) gives.
+_SIGN_IN_PLUGINS = (
+    (("dashboard_auth/basic", "basic"), lambda read: bool(
+        read("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "basic_auth", "username")
+        and (read("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH", "basic_auth", "password_hash")
+             or read("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "basic_auth", "password")))),
+    (("dashboard_auth/nous", "nous"), lambda read: read(
+        "HERMES_DASHBOARD_OAUTH_CLIENT_ID", "oauth", "client_id").startswith("agent:")),
+    (("dashboard_auth/self_hosted", "self-hosted"), lambda read: bool(
+        read("HERMES_DASHBOARD_OIDC_ISSUER", "oauth", "self_hosted", "issuer")
+        and read("HERMES_DASHBOARD_OIDC_CLIENT_ID", "oauth", "self_hosted", "client_id"))),
+    (("dashboard_auth/session_token", "session-token"), lambda read: bool(
+        read("HERMES_DASHBOARD_SESSION_TOKEN")) and str(
+        read(None, "session_token_auth", "enabled") or "true").lower() not in ("0", "false", "no", "off")),
+    (("dashboard_auth/drain", "drain"), lambda read: bool(read("HERMES_DASHBOARD_DRAIN_SECRET"))),
+)
+
+
+def _sign_in_configured(plan: BackendPlan, host, cfg: dict) -> bool:
+    """Whether the gateway would register a sign-in provider for the Webapp: the old backend ran behind the
+    gate (its gate refuses to start without one, and the move carries its launcher's sign-in keys), Web Access
+    registered a Nous client of its own, or a bundled provider that is not disabled is configured in the
+    environment the gateway loads (its ``.env``, the keys the move copies, the managed ``.env``, and this
+    process's, which an external secret source has filled) or in ``config.yaml``."""
+    if plan.auth_before and plan.auth_before["auth_required"]:
+        return True
+    plugins = cfg.get("plugins")
+    listed = plugins.get("disabled") if isinstance(plugins, dict) else None
+    disabled = {str(n) for n in listed} if isinstance(listed, list) else set()
+    from hermes_cli.webapp_access import sign_in_client
+    if sign_in_client(host.home) is not None and not disabled & {"dashboard_auth/nous", "nous"}:
+        return True
+    env = {**os.environ, **host.managed_env(), **host.dotenv(), **plan.carry}
+    dashboard = cfg.get("dashboard") if isinstance(cfg.get("dashboard"), dict) else {}
+
+    def read(env_name: Optional[str], *path: str) -> str:
+        if env_name and str(env.get(env_name) or "").strip():
+            return str(env[env_name]).strip()
+        value = dashboard
+        for key in path:
+            value = value.get(key) if isinstance(value, dict) else None
+        return str(value).strip() if value not in (None, "") and path else ""
+
+    return any(not disabled & set(keys) and registers(read) for keys, registers in _SIGN_IN_PLUGINS)
+
+
+def _sign_in_gate(plan: BackendPlan, host, cfg: dict) -> None:
+    """The Webapp runs the dashboard's auth gate (``web_server._configure_auth_gate``): a non-loopback bind, or
+    a non-loopback ``webapp.public_url`` even on a loopback bind, engages it, and with no sign-in provider the
+    gateway refuses to serve the Webapp, so the move could only fail its check and roll back."""
+    from hermes_cli.web_server_boundary import public_hosts_engage_gate, public_url_hosts, should_require_auth
+    settings = host.migrated_webapp_settings(plan.config_writes())
+    bind_engages = should_require_auth(settings.host)
+    url_engages = public_hosts_engage_gate(public_url_hosts(settings.public_url))
+    if not (bind_engages or url_engages) or _sign_in_configured(plan, host, cfg):
+        return
+    hermes = hermes_command(plan.home, powershell=plan.powershell)
+    password = f"set a sign-in password (`{hermes} dashboard password`) or configure another sign-in provider"
+    # A non-loopback bind engages the gate whatever webapp.public_url says, so a loopback URL is no fix there.
+    if url_engages and not bind_engages:
+        local = _loopback_public_url((settings.host, settings.port))
+        why = f"webapp.public_url is {settings.public_url}, which is not a loopback address"
+        fix = (f"For local-only use, point webapp.public_url at a loopback address (`{hermes} config set "
+               f"webapp.public_url {shlex.quote(local)}`); otherwise {password}")
+    else:
+        why, fix = f"it binds {settings.host}, not a loopback address", password[:1].upper() + password[1:]
+    plan.blockers.append(f"After the move the Webapp's sign-in gate would engage ({why}), but no sign-in "
+                         f"provider is configured for this home, so the gateway would refuse to serve the Webapp. "
+                         f"{fix}, then re-run. Nothing changed.")
+
+
 def _manual_turns(plan: BackendPlan, host, force_interrupt: bool) -> None:
     """Read activity once for the selected by-hand backend; block on active or unknown turns unless forced."""
     item, why, steps = plan.unsupported[0]
@@ -1307,6 +1379,8 @@ def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False)
         _proposed_webapp(plan, host)
     _gateway(plan, host, force_interrupt)
     _auth_and_turns(plan, host, force_interrupt)
+    if plan.new_host is not None:
+        _sign_in_gate(plan, host, cfg)
     plan.bundle_missing = host.bundle_missing()
     if plan.rec["supervisor"] == "systemd" and _own_cgroup_inside(plan):
         plan.blockers.append(f"This command runs inside {plan.rec['unit']} itself, so stopping that unit would end "

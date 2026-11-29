@@ -432,6 +432,13 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
 
     def ok() -> bool:
         why[0] = gateway_serving(host, m)
+        if why[0] is not None and (before_pid is None or _replaced(host, before_pid)):
+            if (refused := host.webapp_unavailable_reason()) is not None:
+                # The gateway gave up on the Webapp (an auth gate with no provider, a port it cannot bind, ...):
+                # it keeps serving without one, so no amount of waiting brings the page up. Its first paragraph
+                # names the cause; the rest is the gate's how-to, which the plan's blocker already gives.
+                cause = refused.split("\n\n", 1)[0].strip()
+                raise StepFailed(f"the gateway reports the Webapp unavailable: {cause}")
         return why[0] is None
 
     if not _wait(host, VERIFY_SECONDS, ok):

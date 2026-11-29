@@ -1327,6 +1327,19 @@ class SystemHost:
             return None
         return data
 
+    def webapp_unavailable_reason(self) -> Optional[str]:
+        """Why the gateway serving this home reports its Webapp unavailable (its private ``webapp-status``
+        control verb, read as ``hermes webapp`` reads it), or None while it serves, starts, or does not answer."""
+        from hermes_cli.webapp_launcher import GatewayUnreachable, _control
+        try:
+            response = _control(self.home, "webapp-status")
+        except GatewayUnreachable:
+            return None
+        status = response.get("result") if response.get("ok") else None
+        if not isinstance(status, dict) or status.get("state") != "unavailable":
+            return None
+        return str(status.get("reason") or "no reason given")
+
     def gateway_status(self, host: str, port: int) -> Optional[dict]:
         """The migrated gateway's ``GET /api/status`` JSON on *host:port* (its ``gateway_state``, sign-in
         state and providers), or None when it does not answer 200. Only for the post-move verification:
