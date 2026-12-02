@@ -1222,7 +1222,10 @@ class TestKillProcess:
             with patch("gateway.status._pid_exists", side_effect=lambda pid: kill_state["alive"]), \
                  patch.object(ProcessRegistry, "_daemon_term_grace_seconds",
                               staticmethod(lambda: 0.0)), \
+                 patch.object(ProcessRegistry, "_job_group_members", return_value=[]), \
                  patch.object(_psutil, "Process", side_effect=lambda pid: FakeProcess(pid)):
+                # The group scan is stubbed: psutil.process_iter would build (and cache in
+                # psutil's process map) FakeProcess objects for every pid on the host.
                 result = registry.kill_process(s.id)
 
             assert result["status"] == "killed"
@@ -1271,7 +1274,7 @@ class TestKillProcess:
             with host_guard, term_patch, saver:
                 result = registry.kill_process(s.id)
 
-            assert result["status"] == "killed"
+            assert result["status"] == "killed", result
             assert result["completion_reason"] == "killed"
             assert result["termination_source"] == "process.kill"
             # First save: the reader won the race and persisted a plain exit.
