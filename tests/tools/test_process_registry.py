@@ -1218,13 +1218,13 @@ class TestKillProcess:
             # ``gateway.status._pid_exists``), and the actual kill on POSIX
             # routes through ``psutil.Process(pid).terminate()``. Neither
             # touches ``os.kill`` directly. Mock both seams.  Disable the
-            # SIGKILL-escalation step (grace=0) so it doesn't call
-            # ``psutil.wait_procs`` on the FakeProcess.
+            # SIGKILL-escalation step (grace=0) so it doesn't call ``psutil.wait_procs``.
             with patch("gateway.status._pid_exists", side_effect=lambda pid: kill_state["alive"]), \
                  patch.object(ProcessRegistry, "_daemon_term_grace_seconds",
                               staticmethod(lambda: 0.0)), \
+                 patch.object(ProcessRegistry, "_job_group_members", return_value=[]), \
                  patch.object(_psutil, "Process", side_effect=lambda pid: FakeProcess(pid)):
-                result = registry.kill_process(s.id)
+                result = registry.kill_process(s.id)  # group scan stubbed: FakeProcess per host pid
 
             assert result["status"] == "killed"
             assert ("terminate", 424242) in terminate_calls
