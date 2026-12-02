@@ -1126,7 +1126,11 @@ def _start_posix_group_term(proc) -> _PendingPosixGroupKill | None:
     except PermissionError:
         # macOS answers killpg with EPERM (not ESRCH) once the group's only members are unreaped
         # zombies (#116855). Signal snapshotted PIDs directly instead of letting EPERM escape.
-        _kill_known_pids(proc, descendants)
+        # A sandbox that denies signals to other processes (macOS ``sandbox-exec`` with
+        # ``deny signal (target others)``) answers EPERM for a LIVE group too. The snapshot
+        # above cannot hold a member whose parent already exited (reparented to init), so
+        # the group's own members are signalled as well.
+        _kill_known_pids(proc, [*descendants, *_group_members_of(pgid)])
         _sweep_escaped_descendants(descendants, pgid)
         return None
     return _PendingPosixGroupKill(proc, pgid, expected_start, descendants, time.monotonic())
@@ -1158,7 +1162,7 @@ def _escalate_posix_group(item: _PendingPosixGroupKill, *, stop_scopes: bool) ->
         _complete_posix_group_item(item, sweep=True, stop_scopes=stop_scopes)
         return None
     except PermissionError:
-        _kill_known_pids(item.proc, item.descendants)
+        _kill_known_pids(item.proc, [*item.descendants, *_group_members_of(item.pgid)])
         _complete_posix_group_item(item, sweep=True, stop_scopes=stop_scopes)
         return None
     return (item, time.monotonic())
@@ -1271,6 +1275,29 @@ def _kill_process_group_posix(proc) -> None:
     pending = _start_posix_group_term(proc)
     if pending is not None:
         _finish_posix_group_kills([pending])
+    pgid = getattr(proc, "_hermes_pgid", None)
+    if pgid is not None:
+        _record_kill_survivors(proc, pgid)
+
+
+def _group_members_of(pgid) -> list:
+    from tools.process_group_reap import group_members
+    return group_members(pgid)
+
+
+def _record_kill_survivors(proc, pgid) -> None:
+    """Pids still alive in the group after the kill, on ``proc._hermes_kill_survivors``, so the
+    wait result can say the command is still running instead of returning a plain timeout."""
+    from tools.process_group_reap import is_alive
+
+    try:
+        members = _group_members_of(pgid)
+        settle = time.monotonic() + 1.0
+        while members and time.monotonic() < settle and any(is_alive(p) for p in members):
+            time.sleep(0.05)
+        proc._hermes_kill_survivors = sorted(p.pid for p in members if is_alive(p))
+    except Exception:  # health: allow BLE001 -- a broken probe must never fail the kill it reports on
+        logger.debug("kill survivor probe failed for group %s", pgid, exc_info=True)
 
 
 def _kill_known_pids(proc, descendants) -> None:

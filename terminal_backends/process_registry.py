@@ -1716,15 +1716,11 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         if session is None:
             return _not_found(session_id)
         if session.exited:
-            # A double-forked descendant may still be alive in the systemd scope even
-            # though the main process exited — stop the scope to reap survivors.
-            # See #70716.
-            # If the worker was spawned in its own systemd scope (#70716), stop the entire unit to reap any
-            # double-forked descendants that were reparented inside the scope and survived the PID signal
-            # above (reviewer gap #2). ``systemctl --user stop`` sends SIGTERM to every process in the
-            # cgroup and escalates to SIGKILL after TimeoutStopSec. This is additive — the PID-based kill
-            # above already handled the main process; this catches stragglers.
+            # A double-forked descendant may still be alive in the systemd scope even though the main
+            # process exited (#70716): ``systemctl --user stop`` SIGTERMs every process in the cgroup
+            # and escalates to SIGKILL after TimeoutStopSec. Additive to the PID-based kill.
             scope_stopped = self._stop_scope(session)
+            self._reap_job_group(session)  # the root's exit does not end its process group
             with session._lock:
                 result = self._exit_snapshot(session, "already_exited")
                 finalizing = self._reader_finalizing(session)
@@ -1749,9 +1745,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # session running so it stays listed and killable.
             with session._lock:
                 signal_race_exited = session.exited
-            # A reader that finalised the session mid-signal already proved
-            # real exit; only a still-running session needs tree-death proof.
-            survivors = [] if signal_race_exited else self._post_kill_survivors(session)
+            # A reader that finalised the session mid-signal proved only that the ROOT exited; its
+            # process group outlives it, so the group is still checked.
+            survivors = ([p.pid for p in self._job_group_members(session)] if signal_race_exited
+                         else self._post_kill_survivors(session))
             if survivors:
                 alive = ", ".join(map(str, survivors))
                 logger.warning(
@@ -1821,10 +1818,12 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             except Exception:
                 if session.pid:
                     os.kill(session.pid, signal.SIGTERM)
+            self._reap_job_group(session)
         elif session.process:
             # Tree kill: on Windows Popen.terminate() only kills the shell wrapper and
             # leaves Git Bash descendants behind.
             self._terminate_host_pid(session.process.pid, session.host_start_time)
+            self._reap_job_group(session)
         elif session.env_ref and session.pid:
             session.env_ref.execute(f"kill -- -{session.pid} 2>/dev/null || kill {session.pid} 2>/dev/null", cwd="/", timeout=5)
         elif session.detached and session.pid_scope == "host" and session.pid:
@@ -1851,6 +1850,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # Identity was just proven above. Re-passing the start time would make
             # an unreadable probe refuse the kill and leave the re-adopted child running.
             self._terminate_host_pid(session.pid)
+            self._reap_job_group(session)
         else:
             return {
                 # Reject non-positive timeouts — the schema declares minimum=1, but not every caller
