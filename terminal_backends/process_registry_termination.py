@@ -140,6 +140,40 @@ class ProcessTerminationMixin:
             return []
         return [c.pid for c in children if ProcessTerminationMixin._proc_alive(c)]
 
+    # A job's members are born after it started; the slack absorbs clock granularity between
+    # ``started_at`` (taken just before the spawn) and the kernel's create time.
+    _GROUP_BIRTH_SLACK_SECONDS = 2.0
+
+    def _job_group_members(self, session: "ProcessSession") -> list:
+        """Live members of the job's own process group (POSIX, host-scope jobs).
+
+        Every local job leads its own session, so its pid is its pgid. A grandchild whose
+        parent exited is reparented to init and drops out of the root's parent/child tree,
+        but it stays in this group; the tree walk alone missed it and the kill wrote a clean
+        receipt over a live process. A leader that is alive under another start time means
+        the number was recycled, so nothing is returned."""
+        from terminal_backends.process_registry import _IS_WINDOWS
+
+        pgid = session.pid
+        if _IS_WINDOWS or session.pid_scope != "host" or not pgid:
+            return []
+        if self._is_host_pid_alive(pgid) and not self._host_pid_is_ours(pgid, session.host_start_time):
+            return []
+        from tools.process_group_reap import group_members
+
+        born_after = (session.started_at - self._GROUP_BIRTH_SLACK_SECONDS) if session.started_at else None
+        return group_members(pgid, born_after=born_after)
+
+    def _reap_job_group(self, session: "ProcessSession") -> None:
+        """Kill what is left of the job's process group after the root's tree was signalled."""
+        from tools.process_group_reap import reap_members
+
+        members = self._job_group_members(session)
+        if members:
+            survivors = reap_members(members, self._daemon_term_grace_seconds())
+            logger.info("Reaped %d member(s) of process group %s left by %s; %d survived",
+                        len(members) - len(survivors), session.pid, session.id, len(survivors))
+
     # SIGKILL / taskkill are asynchronous: the kernel needs a scheduling tick to
     # tear the process down and the parent must reap it before poll()/isalive()
     # stop saying "alive". Verifying survivors in that window flagged every
@@ -188,4 +222,7 @@ class ProcessTerminationMixin:
             # A dead/recycled root has no PID-scope descendants left to find:
             # reparented orphans are outside PID scope (systemd scope stop,
             # issued before this check, covers the cgroup case).
+            # They are still in the job's process group, which outlives the root.
+            survivors.extend(
+                proc.pid for proc in self._job_group_members(session) if proc.pid not in survivors)
         return [pid for pid in survivors if pid]

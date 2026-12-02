@@ -1202,6 +1202,11 @@ class GatewayStartupMixin:
             recovered = await asyncio.to_thread(self._recover_process_checkpoints, process_registry)
             if recovered:
                 logger.info("Recovered %s background process(es) from previous run", recovered)
+        # After recovery, so re-adopted jobs are tracked: a foreground command the previous process
+        # left running on init (it died mid-command) is killed or reported (terminal.orphan_sweep).
+        with _log_suppressed(logging.WARNING, "Orphaned terminal command sweep failed: %s"):
+            from tools.terminal_orphan_sweep import run_configured_sweep
+            run_configured_sweep()
         # The gateway owns delegation state: replay durable completions the previous
         # process never delivered. Explicit here, never at tools import (clients).
         with _log_suppressed(logging.WARNING, "Could not restore async delegation completions: %s"):

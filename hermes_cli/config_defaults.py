@@ -300,14 +300,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Menlo, Consolas, monospace"). Lets users use a Nerd Font without patching the app.
         "font_family": "",
         "timeout": 180,
-        # Seconds between SIGTERM and escalated SIGKILL for host process trees (browser daemons). 0
-        # = SIGTERM only.
-        "daemon_term_grace_seconds": 2.0,
-        # Max seconds a one-shot CLI run (-q/-Q/-z) lingers for tracked notify_on_complete
-        # background processes to finish. The dying parent owns their stdout pipes, so exiting
-        # immediately kills the delivery (e.g. Bot Mode handoff replies via message_agent /
-        # bot_relay). Plain background processes without notify_on_complete are never waited on. 0
-        # disables.
+        "daemon_term_grace_seconds": 2.0,  # SIGTERM -> SIGKILL grace for host process trees (browser daemons); 0 = SIGTERM only
+        # Foreground terminal command whose Hermes died (wrapper reparented to init): "kill" its tree,
+        # "report" it to the gateway log, or "off". Swept at gateway start and every 5 minutes.
+        "orphan_sweep": "kill",
+        # Max seconds a one-shot CLI run (-q/-Q/-z) lingers for tracked notify_on_complete background
+        # processes to finish. The dying parent owns their stdout pipes, so exiting immediately kills the
+        # delivery (e.g. Bot Mode handoff replies via message_agent / bot_relay). Plain background
+        # processes without notify_on_complete are never waited on. 0 disables.
         "oneshot_completion_wait_seconds": 600.0,
         "process_wait_auto_notify": True,  # 2 unchanged wait/poll -> notify_on_complete + stop; False = old polling
         # Env vars passed into sandboxed terminal/execute_code (plus skill-declared required_environment_variables).
