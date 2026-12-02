@@ -87,6 +87,19 @@ def stop_shell_hook_runs(*, fence: bool) -> None:
         logger.warning("exit-time stop of async_rewake shell hooks failed", exc_info=True)
 
 
+def _kill_incomplete_fields(proc) -> dict:
+    """``kill_incomplete`` for a wait result when the kill left members of the command's group
+    alive (a backend records them on ``proc._hermes_kill_survivors``); empty when it did not."""
+    survivors = getattr(proc, "_hermes_kill_survivors", None)
+    if not isinstance(survivors, list) or not survivors:
+        return {}
+    pids = ", ".join(map(str, survivors))
+    logger.warning("terminal kill left %d process(es) running: %s", len(survivors), pids)
+    return {"kill_incomplete": (
+        f"The kill did not stop every process this command started; still running: {pids}. "
+        "Stop them (kill <pid>) or report them; they are no longer tracked by this tool.")}
+
+
 def _quiet_start_graceful(env: BaseEnvironment, proc):
     """Begin graceful termination of ``proc``; returns a batch-wait token or None if finished inline."""
     starter = getattr(env, "_start_graceful_kill", None)
