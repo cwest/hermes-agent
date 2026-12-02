@@ -194,7 +194,9 @@ def configured_mode() -> str:
     An unreadable config raises: ``run_configured_sweep`` logs it and sweeps nothing."""
     from hermes_cli.config import load_config_readonly
 
-    value = str((load_config_readonly().get("terminal") or {}).get("orphan_sweep", "kill")).strip().lower()
+    raw = (load_config_readonly().get("terminal") or {}).get("orphan_sweep", "kill")
+    # YAML reads a bare ``off`` as False; it must disable the sweep, not fall back to kill.
+    value = "off" if raw is False else str(raw).strip().lower()
     return value if value in MODES else "kill"
 
 

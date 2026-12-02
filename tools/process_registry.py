@@ -2133,6 +2133,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # process exited (#70716): ``systemctl --user stop`` SIGTERMs every process in the cgroup
             # and escalates to SIGKILL after TimeoutStopSec. Additive to the PID-based kill.
             scope_stopped = self._stop_scope(session)
+            self._reap_job_group(session)  # the root's exit does not end its process group
             with session._lock:
                 result = self._exit_snapshot(session, "already_exited")
                 finalizing = self._reader_finalizing(session)

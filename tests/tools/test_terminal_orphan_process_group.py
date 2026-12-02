@@ -155,6 +155,22 @@ def test_background_release_leaves_no_descendant(tmp_path, local_terminal, plant
         f"grandchild {grandchild} outlived the released session (kill said {killed['status']})")
 
 
+def test_release_after_root_exit_leaves_no_descendant(tmp_path, planted):
+    """The job's shell exits on its own before release: the session is already ``exited`` when
+    ``kill_process`` runs, yet the abandoned grandchild is still in the job's process group."""
+    registry = ProcessRegistry()
+    pid_file = tmp_path / "exited.pid"
+    session = registry.spawn_local(_abandoning_command(pid_file), cwd=str(tmp_path), task_id="exited")
+    grandchild = _read_pid(pid_file)
+    planted.append(grandchild)
+    wait_until(lambda: session.exited, timeout=15.0, what="job shell to exit")
+
+    result = registry.kill_process(session.id)
+
+    assert result["status"] == "already_exited", result
+    assert _gone_within(grandchild), f"grandchild {grandchild} outlived release of an exited session"
+
+
 def test_release_reports_a_group_member_it_cannot_signal(tmp_path, planted, monkeypatch):
     """A member the kill cannot signal (EPERM, as under a sandbox that denies signals to other
     processes) is a survivor: the kill must not write a clean ``killed`` receipt."""

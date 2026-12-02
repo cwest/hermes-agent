@@ -1141,13 +1141,14 @@ def _record_kill_survivors(proc, pgid) -> None:
     wait result can say the command is still running instead of returning a plain timeout."""
     from tools.process_group_reap import is_alive
 
-    members = _group_members_of(pgid)
-    if members:
+    try:
+        members = _group_members_of(pgid)
         settle = time.monotonic() + 1.0
-        while time.monotonic() < settle and any(is_alive(p) for p in members):
+        while members and time.monotonic() < settle and any(is_alive(p) for p in members):
             time.sleep(0.05)
-    with contextlib.suppress(Exception):
         proc._hermes_kill_survivors = sorted(p.pid for p in members if is_alive(p))
+    except Exception:  # health: allow BLE001 -- a broken probe must never fail the kill it reports on
+        logger.debug("kill survivor probe failed for group %s", pgid, exc_info=True)
 
 
 def _kill_known_pids(proc, descendants) -> None:

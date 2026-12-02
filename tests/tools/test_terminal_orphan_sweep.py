@@ -151,28 +151,24 @@ def test_tracked_pids_include_every_profile_checkpoint(tmp_path, monkeypatch):
 @pytest.mark.parametrize("configured, expected", [
     (None, "kill"), ("report", "report"), ("off", "off"), ("KILL", "kill"), ("bogus", "kill")])
 def test_configured_mode_reads_terminal_orphan_sweep(tmp_path, monkeypatch, configured, expected):
-    import yaml
-
     from tools.terminal_orphan_sweep import configured_mode
 
     home = tmp_path / "home"
     home.mkdir()
-    cfg = {"terminal": {"orphan_sweep": configured}} if configured is not None else {}
-    (home / "config.yaml").write_text(yaml.safe_dump(cfg))
+    cfg = f"terminal:\n  orphan_sweep: {configured}\n" if configured is not None else "{}\n"
+    (home / "config.yaml").write_text(cfg)
     monkeypatch.setenv("HERMES_HOME", str(home))
 
     assert configured_mode() == expected
 
 
 def test_report_mode_from_config_spares_the_orphan(planted_orphan, tmp_path, monkeypatch):
-    import yaml
-
     from tools import terminal_orphan_sweep as sweep_mod
 
     wrapper, grandchild = planted_orphan
     home = tmp_path / "cfg-home"
     home.mkdir()
-    (home / "config.yaml").write_text(yaml.safe_dump({"terminal": {"orphan_sweep": "report"}}))
+    (home / "config.yaml").write_text("terminal:\n  orphan_sweep: report\n")
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(sweep_mod, "DEFAULT_MIN_AGE_SECONDS", 0.0)
     monkeypatch.setattr(sweep_mod, "tracked_job_pids", lambda: set())
