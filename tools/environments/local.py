@@ -1122,8 +1122,33 @@ def _kill_process_group_posix(proc) -> None:
             # drain hit its limit (#116855). Nothing group-wide is signalable, and the error
             # must not escape: the caller still owns the output it drained. Signal the known
             # PIDs instead so a live child (a group we may not signal) cannot outlive us.
-            _kill_known_pids(proc, descendants)
+            # A sandbox that denies signals to other processes (macOS ``sandbox-exec`` with
+            # ``deny signal (target others)``) answers EPERM for a LIVE group too. The snapshot
+            # above cannot hold a member whose parent already exited (reparented to init), so
+            # the group's own members are signalled as well.
+            _kill_known_pids(proc, [*descendants, *_group_members_of(pgid)])
     _sweep_escaped_descendants(descendants, pgid)
+    _record_kill_survivors(proc, pgid)
+
+
+def _group_members_of(pgid) -> list:
+    from tools.process_group_reap import group_members
+    return group_members(pgid)
+
+
+def _record_kill_survivors(proc, pgid) -> None:
+    """Pids still alive in the group after the kill, on ``proc._hermes_kill_survivors``, so the
+    wait result can say the command is still running instead of returning a plain timeout."""
+    from tools.process_group_reap import is_alive
+
+    try:
+        members = _group_members_of(pgid)
+        settle = time.monotonic() + 1.0
+        while members and time.monotonic() < settle and any(is_alive(p) for p in members):
+            time.sleep(0.05)
+        proc._hermes_kill_survivors = sorted(p.pid for p in members if is_alive(p))
+    except Exception:  # health: allow BLE001 -- a broken probe must never fail the kill it reports on
+        logger.debug("kill survivor probe failed for group %s", pgid, exc_info=True)
 
 
 def _kill_known_pids(proc, descendants) -> None:

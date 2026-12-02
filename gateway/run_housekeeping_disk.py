@@ -1,5 +1,6 @@
-"""Gateway housekeeping chores that keep the data disk healthy: stale media-cache cleanup and the
-home-channel prompt for the low-disk auto-prune decision (see ``hermes_cli/prune_advisor.py``).
+"""Gateway housekeeping chores that keep the data disk healthy: stale media-cache cleanup, the
+expired-paste sweep, and the home-channel prompt for the low-disk auto-prune decision (see
+``hermes_cli/prune_advisor.py``).
 
 A headless gateway on a small VPS is where a disk fills up, and its owner may never open the CLI,
 so the question goes to each served profile's home channel; Desktop and Ink TUI viewers of local
@@ -15,6 +16,13 @@ import logging
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+
+def housekeeping_paste_sweep() -> None:
+    from hermes_cli.debug import _sweep_expired_pastes
+    deleted, remaining = _sweep_expired_pastes()
+    if deleted:
+        logger.info("Paste sweep: deleted %d expired paste(s), %d pending", deleted, remaining)
 
 
 def housekeeping_media_caches() -> None:

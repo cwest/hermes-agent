@@ -113,6 +113,19 @@ def _quiet_kill(kill: Callable, proc) -> None:
         logger.debug("exit-time kill of a foreground command failed", exc_info=True)
 
 
+def _kill_incomplete_fields(proc) -> dict:
+    """``kill_incomplete`` for a wait result when the kill left members of the command's group
+    alive (a backend records them on ``proc._hermes_kill_survivors``); empty when it did not."""
+    survivors = getattr(proc, "_hermes_kill_survivors", None)
+    if not isinstance(survivors, list) or not survivors:
+        return {}
+    pids = ", ".join(map(str, survivors))
+    logger.warning("terminal kill left %d process(es) running: %s", len(survivors), pids)
+    return {"kill_incomplete": (
+        f"The kill did not stop every process this command started; still running: {pids}. "
+        "Stop them (kill <pid>) or report them; they are no longer tracked by this tool.")}
+
+
 def kill_live_foreground_processes(*, now: bool = False) -> int:
     """Kill every in-flight foreground command's process tree; returns how many were signalled.
 
@@ -595,9 +608,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         trace = _WaitTrace(proc, timeout, enabled=_DEBUG_INTERRUPT, logger=logger)
         trace.enter()
 
-        def _kill_and_join():
+        def _kill_and_join() -> dict:
             self._kill_process(proc)
             drain_thread.join(timeout=2)
+            return _kill_incomplete_fields(proc)
 
         try:
             # Poll every 2 ms for the first 50 ms, then back off toward 200 ms: an exponential
@@ -609,9 +623,9 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                 trace.iterations += 1
                 if is_interrupted() or is_thread_interrupted(watch_interrupt_tid):
                     trace.interrupted()
-                    _kill_and_join()
+                    incomplete = _kill_and_join()
                     return {**self._finalize_wait_result(output, output.render(suffix="\n[Command interrupted]"), 130),
-                            "hermes_interrupted": True}
+                            "hermes_interrupted": True, **incomplete}
                 if yield_handler is not None and consume_yield(watch_interrupt_tid):
                     drain_stop.set()
                     drain_thread.join(timeout=1)
@@ -627,12 +641,13 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                     drain_thread = _start_drain_thread(proc, output, drain_stop)
                 if time.monotonic() > deadline:
                     trace.timed_out()
-                    _kill_and_join()
+                    incomplete = _kill_and_join()
                     rendered = output.render(suffix=f"\n[Command timed out after {timeout}s]")
                     if output.total_chars == 0:
                         rendered = rendered.lstrip()
                     # The flag tells Hermes' own deadline apart from a command's own ``exit 124``.
-                    return {**self._finalize_wait_result(output, rendered, 124), "hermes_timed_out": True}
+                    return {**self._finalize_wait_result(output, rendered, 124), "hermes_timed_out": True,
+                            **incomplete}
                 touch_activity_if_due(_activity_state, "terminal command running")
                 trace.heartbeat()
                 time.sleep(_poll_sleep)
@@ -858,6 +873,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             else:
                 result = {"output": suffix.lstrip(), "returncode": 124}
             result["hermes_timed_out"] = True
+            if proc_holder:  # on_timeout ran the kill; report what it could not stop
+                result.update(_kill_incomplete_fields(proc_holder[0]))
         else:
             result = bounded.value
         # Housekeeping from "/" (the background poller) or a one-off workdir must not move the session.
