@@ -286,6 +286,7 @@ def finalize_foreground_result(
             command, command_cwd, session_id or task_id or effective_task_id or "default",
             returncode, output, result.get("pipeline_status"))),
         ("approval", approval_note or None),
+        ("kill_incomplete", result.get("kill_incomplete") or None),
         ("exit_code_meaning", exit_note or None),
         ("hint", failure_hint or None),
         ("sudo_auth_failed", True if sudo_auth_failed else None),
