@@ -256,7 +256,8 @@ def write_home(root: Path, model: dict[str, Any], extra_cfg: dict[str, Any] | No
 
 def run_hermes(home: Path, cwd: Path, env_extra: dict[str, str], *args: str,
                timeout: float = TURN_TIMEOUT) -> subprocess.CompletedProcess:
-    """Run the real CLI; a child that outlives ``timeout`` is killed (rc -9, reason in stderr)."""
+    """Run the real CLI; a child that outlives ``timeout`` is killed (rc -9, reason in stderr).
+    The gateway the turn auto-started is stopped before returning (see ``stop_gateway``)."""
     with tempfile.TemporaryFile("w+", encoding="utf-8") as out, tempfile.TemporaryFile("w+", encoding="utf-8") as err:
         proc = subprocess.Popen([sys.executable, "-m", "hermes_cli.main", *args], cwd=cwd,
                                 env=hermetic_env(home, env_extra), stdout=out, stderr=err, text=True,
@@ -267,9 +268,24 @@ def run_hermes(home: Path, cwd: Path, env_extra: dict[str, str], *args: str,
             proc.kill()
             proc.wait()
             rc, why = -9, f"\nTIMEOUT after {timeout}s"
+        finally:
+            stop_gateway(home, cwd, env_extra)
         out.seek(0)
         err.seek(0)
         return subprocess.CompletedProcess(proc.args, rc, out.read(), err.read() + why)
+
+
+def stop_gateway(home: Path, cwd: Path, env_extra: dict[str, str]) -> None:
+    """Stop the ``gateway run --idle-exit`` daemon a turn auto-started for ``home``, the way a user
+    would. Left alone it idles for ``gateway.unmanaged_idle_exit_seconds`` (600 s) at ~300 MB: a
+    file drives its rows 8 at a time, so every later wave cold-booted beside all the earlier rows'
+    daemons, and on a 4-vCPU runner the last waves timed out (``Gateway starting: deadline``)."""
+    if not (home / ".hermes" / "gateway.pid").exists():
+        return
+    with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+        subprocess.run([sys.executable, "-m", "hermes_cli.main", "gateway", "stop"], cwd=cwd,
+                       env=hermetic_env(home, env_extra), capture_output=True, timeout=60,
+                       stdin=subprocess.DEVNULL, check=False)
 
 
 def session_usage(home: Path) -> dict[str, Any] | None:
