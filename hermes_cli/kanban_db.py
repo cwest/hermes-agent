@@ -237,7 +237,7 @@ _TICK_ACTIVITY_FIELDS = (
     "spawned", "reclaimed", "promoted", "reconciled_orphans", "reaped_terminal_workers", "crashed", "stale",
     "timed_out", "auto_blocked", "rate_limited", "auto_assigned_default",
     "respawn_guarded", "skipped_per_profile_capped", "skipped_unassigned",
-    "skipped_nonspawnable",
+    "skipped_nonspawnable", "skipped_workspace_busy",
 )
 
 
@@ -280,14 +280,14 @@ def _fire_dispatch_tick_hook(
 # ``heartbeat_claim`` or raise it via HERMES_KANBAN_CLAIM_TTL_SECONDS.
 DEFAULT_CLAIM_TTL_SECONDS = 15 * 60
 
-# A live PID with a heartbeat older than this is wedged and reclaimed anyway
-# (``_touch_activity`` keeps genuinely active workers fresh).
-# If a worker's PID is still alive but its ``last_heartbeat_at`` is older than this when
-# ``release_stale_claims`` runs, treat the worker as wedged and reclaim regardless of PID liveness (#29747
-# gap 3). This catches the logic-loop case where the process is technically running but not making
-# observable progress. ``_touch_activity`` bridges chunk-level liveness into ``last_heartbeat_at`` via
-# #31752, so any genuinely active worker keeps its heartbeat fresh as a side effect of normal API traffic.
+# Liveness-evidence window for an attempt with no live pid (owner recovery, diagnostics): a heartbeat
+# inside it means the attempt may still be executing. ``_touch_activity`` bridges chunk-level liveness
+# into ``last_heartbeat_at`` (#31752) at most every 60 s, so an active worker keeps it fresh.
 DEFAULT_CLAIM_HEARTBEAT_MAX_STALE_SECONDS = 60 * 60
+# A LIVE pid whose heartbeat is older than this is wedged (#29747 gap 3: running, no observable progress)
+# and ``release_stale_claims`` reclaims it anyway. 5 min is 5x the bridge cadence, so a healthy worker,
+# even inside one long tool-free LLM call, never trips it; an hour let a wedged worker hold the lane.
+CLAIM_WEDGED_HEARTBEAT_STALE_SECONDS = 5 * 60
 
 # Grace when a host-local worker survived termination (e.g. parked in D state
 # under memory.high, SIGKILL pending): releasing now would spawn a duplicate.
@@ -2290,14 +2290,14 @@ def release_stale_claims(
     A host-local worker that is still alive gets its claim *extended* instead
     (a slow model can sit longer than the TTL inside one tool-free call, so no
     heartbeat) — unless ``last_heartbeat_at`` is older than
-    ``DEFAULT_CLAIM_HEARTBEAT_MAX_STALE_SECONDS`` (wedged; ``_touch_activity``
+    ``CLAIM_WEDGED_HEARTBEAT_STALE_SECONDS`` (wedged; ``_touch_activity``
     keeps any genuinely active worker fresh). Safe to call often.
 
     Reclaiming a live worker mid-flight produces the spawn- then-immediately-reclaim loop seen on slow
     models that spend longer than ``DEFAULT_CLAIM_TTL_SECONDS`` inside a single tool-free LLM call (#23025):
     no tool calls means no ``kanban_heartbeat``, even though the subprocess is healthy.
     Backstop (#29747 gap 3): if the worker's PID is still alive but its ``last_heartbeat_at`` is stale by
-    more than ``DEFAULT_CLAIM_HEARTBEAT_MAX_STALE_SECONDS`` (1h), the worker has been making no observable
+    more than ``CLAIM_WEDGED_HEARTBEAT_STALE_SECONDS`` (5 min), the worker has been making no observable
     progress and we reclaim anyway — even if ``_pid_alive`` is still true. This catches the
     wedged-in-a-logic-loop case where the process is technically running but accomplishing nothing.
     ``_touch_activity`` (run_agent.py) bridges chunk-level liveness into ``last_heartbeat_at`` via #31752,
@@ -2315,7 +2315,7 @@ def release_stale_claims(
         "WHERE status = 'running' AND claim_expires IS NOT NULL "
         "  AND claim_expires < ?", (now,),
     ).fetchall()
-    from hermes_cli.kanban_owner_recovery import owner_reclaim_blocked, owner_reclaim_blocked_after_kill, reclaim_error
+    from hermes_cli.kanban_owner_recovery import owner_reclaim_blocked, owner_reclaim_blocked_after_kill, owner_stop_cause, reclaim_error
     for row in stale:
         if owner_reclaim_blocked(conn, row["id"]):
             continue
@@ -2323,7 +2323,7 @@ def release_stale_claims(
         hb = _to_epoch(row["last_heartbeat_at"])
         # Backstop: a heartbeat older than the max-stale threshold means no
         # observable progress — reclaim even if the PID is alive (logic loop).
-        heartbeat_stale = hb is not None and (now - hb) > DEFAULT_CLAIM_HEARTBEAT_MAX_STALE_SECONDS
+        heartbeat_stale = hb is not None and (now - hb) > CLAIM_WEDGED_HEARTBEAT_STALE_SECONDS
         started_at = _row_get(row, "worker_started_at")
         if (host_local and row["worker_pid"] and _worker_alive(row["worker_pid"], started_at)
                 and not heartbeat_stale):
@@ -2346,6 +2346,7 @@ def release_stale_claims(
             if owner_reclaim_blocked_after_kill(conn, row["id"], signalled=bool(termination.get("termination_attempted"))):
                 continue
             retry_status, error = _retry_status_for_run(conn, row["id"]), reclaim_error(conn, row["id"], row["claim_lock"])
+            stop_cause = owner_stop_cause(conn, row["id"])  # the owner's own restart ended it: never charged
             cur = conn.execute(
                 "UPDATE tasks SET status = ?, claim_lock = NULL, "
                 "claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL "
@@ -2368,16 +2369,15 @@ def release_stale_claims(
                     "now": now,
                     "host_local": host_local,
                     "heartbeat_stale": bool(heartbeat_stale),
-                    "retry_status": retry_status,
+                    "retry_status": retry_status, **({"owner_stopped": stop_cause} if stop_cause else {}),
                 },
             )
             reclaimed += 1
-        # Own txn, after the reclaim commit (same shape as ``enforce_max_runtime``):
-        # the run ended without a verdict, so it counts toward the breaker and a
-        # trip flips the task to ``blocked`` + ``gave_up`` on top of ``reclaimed``.
+        # Own txn, after the reclaim commit (as ``enforce_max_runtime``): a run with no verdict counts toward
+        # the breaker (a trip adds ``blocked`` + ``gave_up``) unless its owner's own restart ended it.
         _record_task_failure(
             conn, row["id"], error,
-            outcome="reclaimed", failure_limit=failure_limit,
+            outcome="reclaimed", failure_limit=failure_limit, infrastructure=bool(stop_cause),
             release_claim=False, end_run=False,
             event_payload_extra={"worker_pid": _opt_int(row["worker_pid"]), "retry_status": retry_status},
         )
@@ -3474,15 +3474,15 @@ def promote_task(
     if dry_run:
         return True, None
 
+    # Out of blocked this is a human releasing a gate, not a retry: it clears the
+    # unblock-loop memory (``unblock`` keeps it) and ``from`` makes it an active_pr handoff.
+    released = cur_status == "blocked"
     with write_txn(conn):
-        upd = conn.execute(
-            "UPDATE tasks SET status = 'ready' "
-            "WHERE id = ? AND status IN ('todo', 'blocked')", (task_id,),
-        )
-        if upd.rowcount != 1:
+        if conn.execute("UPDATE tasks SET status = 'ready'" + (
+                ", block_kind = NULL, block_recurrences = 0" if released else "")
+                + " WHERE id = ? AND status = ?", (task_id, cur_status)).rowcount != 1:
             return False, f"task {task_id} status changed during promotion"
-        _append_event(conn, task_id, "promoted_manual", {"actor": actor, "reason": reason})
-
+        _append_event(conn, task_id, "promoted_manual", {"actor": actor, "reason": reason, "from": cur_status})
     return True, None
 
 

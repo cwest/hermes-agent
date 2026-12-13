@@ -104,12 +104,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # inherit restart_drain_timeout's 0 (#82161, #132989). Clamped to the shutdown-watchdog
         # leash minus teardown headroom (~50s unless TimeoutStopSec is raised). 0 = opt out.
         "cron_drain_timeout": 30,
-        # In-band restart (/restart, SIGUSR1, `hermes update`) is "restart when idle": the gateway
-        # keeps serving (new turns, notices, delegation completions) and restarts at the first moment
-        # no work is in flight. Live work is never interrupted on a timer: each time this many seconds
-        # pass with work still running, a WARNING names every unit and the wait continues. Only a
-        # forced restart (`pause-for-update` with force) or SIGTERM stops live work.
+        # In-band restart (/restart, SIGUSR1, `hermes update`) keeps serving and restarts when idle.
+        # restart_after_turn_timeout: WARNING interval naming every live unit, not a deadline.
+        # restart_max_wait: past it the restart is forced and each cut unit logged (a busy board may
+        # never go idle); 0 = no bound. `/restart now`, forced pause-for-update, SIGTERM stop at once.
         "restart_after_turn_timeout": 1800,
+        "restart_max_wait": 600,
         # Max seconds a submitted prompt waits for the deferred agent build (MCP discovery, model
         # metadata, skills scan) before failing visibly. The prompt is delivered as soon as the
         # build completes (progress notice past 30s), so this only fires on a hung build. Raise for
@@ -300,14 +300,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Menlo, Consolas, monospace"). Lets users use a Nerd Font without patching the app.
         "font_family": "",
         "timeout": 180,
-        # Seconds between SIGTERM and escalated SIGKILL for host process trees (browser daemons). 0
-        # = SIGTERM only.
-        "daemon_term_grace_seconds": 2.0,
-        # Max seconds a one-shot CLI run (-q/-Q/-z) lingers for tracked notify_on_complete
-        # background processes to finish. The dying parent owns their stdout pipes, so exiting
-        # immediately kills the delivery (e.g. Bot Mode handoff replies via message_agent /
-        # bot_relay). Plain background processes without notify_on_complete are never waited on. 0
-        # disables.
+        "daemon_term_grace_seconds": 2.0,  # SIGTERM -> SIGKILL grace for host process trees (browser daemons); 0 = SIGTERM only
+        # Foreground terminal command whose Hermes died (wrapper reparented to init): "kill" its tree,
+        # "report" it to the gateway log, or "off". Swept at gateway start and every 5 minutes.
+        "orphan_sweep": "kill",
+        # Max seconds a one-shot CLI run (-q/-Q/-z) lingers for tracked notify_on_complete background
+        # processes to finish. The dying parent owns their stdout pipes, so exiting immediately kills the
+        # delivery (e.g. Bot Mode handoff replies via message_agent / bot_relay). Plain background
+        # processes without notify_on_complete are never waited on. 0 disables.
         "oneshot_completion_wait_seconds": 600.0,
         "process_wait_auto_notify": True,  # 2 unchanged wait/poll -> notify_on_complete + stop; False = old polling
         # Env vars passed into sandboxed terminal/execute_code (plus skill-declared required_environment_variables).
@@ -742,8 +742,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Per-task blocks share one shape (_aux): provider "auto" = inherit the main model; base_url
         # overrides provider; api_key falls back to OPENAI_API_KEY (OpenAI hosts only); reasoning_effort:
         # none|minimal|low|medium|high|xhigh|max|ultra ("" = provider default); extra_body =
-        # OpenAI-compatible request fields. Vision: download_timeout = image HTTP download (s).
-        "vision": _aux(120, download_timeout=30),
+        # OpenAI-compatible request fields. Vision: download_timeout = image HTTP download (s);
+        # media_resolution = Gemini/Vertex image-token lever ("" provider default | low | medium | high;
+        # low ≈ 4x fewer image tokens, ignored by non-Gemini routes).
+        "vision": _aux(120, download_timeout=30, media_resolution=""),
         # web_extract, session_search, skills_hub: no aux LLM any more, leftover blocks are ignored.
         # Compression: raise timeout for local models. no_progress_timeout: seconds a streamed call
         # goes without a substantive chunk before it fails fast into retry/fallback; None = built-in
@@ -1398,6 +1400,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "index_desc_limit": 60,  # skill-index description chars (60..1024); wider routes better, costs tokens
         # Where skill_manage-created skills go (empty = profile-local dir). When set, new skills land here
         # AND agent-facing instructions name this path; expanded (~, ${VAR}), relative to HERMES_HOME.
+        # Must be an existing dir, or create fails.
         "create_dir": "",
         # In a git checkout, <root>/.hermes/skills/ and <root>/.agents/skills/ load as the highest-precedence
         # tier — ONLY if the root is in trusted_project_dirs. false = no scan, no untrusted-skills notice.
@@ -1854,24 +1857,20 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Assignee when the orchestrator can't match one to an installed profile; "" = default
         # profile. A task never ends up with assignee=None.
         "default_assignee": "",
-        # Global cap: positive int = the HOST never has more than N tasks 'running' across all
-        # boards and both dispatch lanes. None = ~MemTotal / 512 MiB clamped to [2, 8]; where
-        # MemTotal is unreadable (macOS/Windows) None means no cap.
-        # Global concurrency cap (#33488): when set to a positive int, the HOST never has more than N tasks
-        # in 'running' at once — counted across every active board and across both the ready and review
-        # dispatch lanes (workers are OS processes sharing one machine's memory, so the cap bounds the
-        # machine, not each board; OOF-30). Unset (None) means "derive from system memory" (OOF-30/OOF-77):
-        # the dispatcher caps concurrency at roughly MemTotal / 512 MiB, clamped to [2, 8] — e.g. 2 workers
-        # on a 1 GiB VM. On hosts where total memory can't be read (macOS/Windows), unset falls back to no
-        # cap. Set an explicit value to override the derived default in either direction.
+        # Global concurrency cap (#33488, OOF-30): positive int = the HOST never has more than N tasks
+        # 'running' at once, across every active board and both dispatch lanes (workers share one
+        # machine's memory). Unset (None) derives it from memory (OOF-77): ~MemTotal / 512 MiB clamped
+        # to [2, 8], e.g. 2 workers on a 1 GiB VM; where total memory can't be read (macOS/Windows),
+        # no cap. Set an explicit value to override the derived default in either direction.
         "max_in_progress": None,
-        # Per-profile cap: positive int = no single profile runs more than N workers even if the
-        # global caps allow; blocked tasks defer to the next tick. None = no per-profile cap. Useful
-        # when fan-out would saturate one profile's model/API quota/browser pool.
-        # Unset (None) means "no per-profile cap" — backward-compatible with existing installs. Useful for
-        # fan-out workflows that would otherwise saturate one profile's local model / API quota / browser
-        # pool while leaving other profiles idle. See #21582.
+        # Per-profile cap (#21582): positive int = no single profile runs more than N workers even if
+        # the global caps allow; blocked tasks defer to the next tick. None = no per-profile cap. Useful
+        # when fan-out would saturate one profile's model/API quota/browser pool while others idle.
         "max_in_progress_per_profile": None,
+        # Per-tick burst bound: positive int = one tick launches at most N workers (ready + review).
+        # The caps above count running workers, so the first tick after a stall would launch the
+        # whole ready queue at once. None = unbounded.
+        "max_spawn_per_tick": None,
         # Per-home claim allowlist for boards shared across Hermes homes (#110995): profile names
         # this home's dispatcher may claim (list or comma-separated string). None = any existing
         # profile is claimable. Set = fail-closed (an empty list claims nothing). Every home has a
