@@ -917,6 +917,60 @@ def test_review_handoff_of_card_assigned_to_its_reviewer_records_no_implementer(
         assert "implementer provenance" in (reason or "")
 
 
+def _card_with_reviewer_holding_the_run(conn, *, implementer: str | None) -> str:
+    """A card whose current run belongs to its reviewer, as when the dispatcher
+    claims an unblocked card for the reviewer seconds before an operator's
+    ``request-review --force``. ``implementer`` ran first when given."""
+    tid = kb.create_task(conn, title="reviewer holds the run", assignee=implementer or "lamport")
+    if implementer is not None:
+        assert kb.claim_task(conn, tid) is not None
+        assert kb.block_task(conn, tid, reason="waiting on a decision") is True
+        assert kb.assign_task(conn, tid, "lamport") is True
+        assert kb.unblock_task(conn, tid) is True
+    assert kb.claim_task(conn, tid) is not None
+    run = conn.execute(
+        "SELECT profile FROM task_runs WHERE id = ?", (kb.get_task(conn, tid).current_run_id,),
+    ).fetchone()
+    assert run["profile"] == "lamport"
+    return tid
+
+
+def test_review_handoff_skips_the_reviewers_own_run_for_implementer(kanban_home: Path) -> None:
+    """The run current at handoff can be the reviewer's. Recording its profile
+    made the reviewer its own implementer, and ``request_changes`` then routed
+    the rework back to the reviewer. The implementer is the latest run that is
+    not the reviewer's."""
+    with kbc.connect() as conn:
+        tid = _card_with_reviewer_holding_the_run(conn, implementer="easley")
+        assert kb.request_review(conn, tid, summary="PR ready", reviewer="lamport", force=True)
+
+        ev = _events(conn, tid, kind="review_requested")[-1][1]
+        assert (ev["implementer"], ev["reviewer"]) == ("easley", "lamport")
+
+        claimed = kb.claim_review_task(conn, tid, claimer="lamport")
+        assert claimed is not None
+        ok, routed = kb.request_changes(
+            conn, tid, reason="fix tests", expected_run_id=claimed.current_run_id,
+        )
+        assert (ok, routed) == (True, "easley")
+        assert kb.get_task(conn, tid).assignee == "easley"
+
+
+def test_review_handoff_with_only_reviewer_runs_records_no_implementer(kanban_home: Path) -> None:
+    """With no non-reviewer run and the reviewer as assignee there is no
+    implementer to name; ``request_changes`` must refuse rather than misroute."""
+    with kbc.connect() as conn:
+        tid = _card_with_reviewer_holding_the_run(conn, implementer=None)
+        assert kb.request_review(conn, tid, summary="PR ready", reviewer="lamport", force=True)
+
+        assert _events(conn, tid, kind="review_requested")[-1][1]["implementer"] is None
+        claimed = kb.claim_review_task(conn, tid, claimer="lamport")
+        assert claimed is not None
+        ok, reason = kb.request_changes(conn, tid, reason="found issues")
+        assert ok is False
+        assert "implementer provenance" in (reason or "")
+
+
 def test_synthesized_run_for_unassigned_card_keeps_null_profile(kanban_home: Path) -> None:
     """A transition that does not name an actor still reads the card: an
     unassigned card's synthesized run carries ``profile=NULL`` (the actor
