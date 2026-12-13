@@ -1195,11 +1195,14 @@ def _reclaim_orphan_install_states() -> None:
     maintenance must never block a launch; the traceback goes to the debug log."""
     try:
         from pm.environments import installs_root
-        from pm.install_states import collect_orphan_install_states
+        from pm.install_states import collect_orphan_install_states, retire_superseded_generations
 
         reclaimed = collect_orphan_install_states(installs_root())
         if reclaimed:
-            logger.info("Reclaimed %d dependency state dir(s) of deleted checkouts", len(reclaimed))
+            logger.info("Reclaimed %d dependency state dir(s) of deleted or unused checkouts", len(reclaimed))
+        retired = retire_superseded_generations(installs_root())
+        if retired:
+            logger.info("Retired %d superseded dependency generation(s)", len(retired))
     except Exception:
         logger.debug("Orphan install-state reclaim failed", exc_info=True)
 
