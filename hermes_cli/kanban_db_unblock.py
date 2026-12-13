@@ -16,8 +16,6 @@ import sqlite3
 import time
 from typing import Optional
 
-from hermes_cli import kanban_db as _kb
-
 RESUME_LANES = ("ready", "review")
 
 
@@ -116,3 +114,8 @@ def unblock_task(conn: sqlite3.Connection, task_id: str, *, to: Optional[str] = 
     if reassigned:
         _kb.notify_task_updated(conn, task_id, ("assignee",))
     return True
+
+
+# Late-bound origin namespace (see module docstring); imported LAST so this
+# module is fully populated before ``kanban_db`` imports from it.
+from hermes_cli import kanban_db as _kb
