@@ -635,26 +635,45 @@ def _gc_store(store, facts) -> tuple[int, int]:
     return (removed, len(keep))
 
 
+def _gc_plan(installs: Path) -> int:
+    """``pm gc --dry-run``: name each install-state dir or generation gc would remove, and the total."""
+    from pm.install_states import disk_bytes, reclaim_plan
+
+    total = 0
+    for path, reason in reclaim_plan(installs):
+        size = disk_bytes(path)
+        total += size
+        print(f"{size / 2**30:7.2f} GiB  {path.relative_to(installs)}  ({reason})")
+    print(f"gc --dry-run: {total / 2**30:.2f} GiB reclaimable under {installs}")
+    return 0
+
+
 def cmd_gc(args) -> int:
+    from pm.environments import installs_root
+    if getattr(args, "dry_run", False):
+        return _gc_plan(installs_root())
     from pm.paths import writable_store_root
     from pm.lock import Facts
     from pm.store import Store
     store = Store(writable_store_root())
     facts = _facts() if store.root == _store().root else Facts(store.root / "facts.json")
-    from pm.environments import installs_root
-    from pm.install_states import collect_orphan_install_states
-    # Orphans first: a deleted checkout's tool pins are released in this same pass.
-    orphans = collect_orphan_install_states(installs_root())
-    removed, kept = _gc_store(store, facts)
+    from pm.install_states import collect_orphan_install_states, retire_superseded_generations
     from hermes_cli.runtime_state import collect_generations
     from pm.environments import install_state_dir
     from pm.paths import repo_root
     from pm.runtime import collect_runtime_generations
+    # Orphans first: a deleted checkout's tool pins are released in this same pass.
+    orphans = collect_orphan_install_states(installs_root())
+    removed, kept = _gc_store(store, facts)
+    # The running install's own collector goes before the store-wide sweep, so its generations
+    # are counted here and its interrupted publication is recovered rather than skipped.
     leased: list[Path] = []
     generations = collect_generations(repo_root(), leased_generations=leased)
     runtimes = collect_runtime_generations(install_state_dir(repo_root()) / "pm-runtime")
+    superseded = retire_superseded_generations(installs_root())
     print(f"gc: removed {removed}, kept {kept}; removed {len(generations)} dependency generations, "
-          f"{len(runtimes)} PM runtime generations, {len(orphans)} install state dir(s) of deleted checkouts")
+          f"{len(runtimes)} PM runtime generations, {len(orphans)} install state dir(s) of deleted or unused "
+          f"checkouts, {len(superseded)} superseded generation(s)")
     if leased:
         # A live lease means a process still boots from that generation (a dashboard service
         # started before the last rebuild, a TUI gateway it spawned, ...). Name the culprits:
@@ -1112,6 +1131,8 @@ def main(argv=None) -> int:
     p.set_defaults(func=cmd_environment)
 
     p = sub.add_parser("gc", help="remove store entries nothing references")
+    p.add_argument("--dry-run", action="store_true",
+                   help="list the install state and generations gc would remove, with sizes; remove nothing")
     p.set_defaults(func=cmd_gc)
 
     p = sub.add_parser("bundle", help="stage a payload (repo+store+facts+relocatable venv) into --out")
