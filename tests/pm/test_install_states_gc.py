@@ -103,10 +103,11 @@ def test_unprovable_missing_checkout_is_reclaimed_once_unused_past_retention(tmp
         for path in sorted(state.rglob("*"), reverse=True) + [state]:
             os.utime(path, (month_ago, month_ago), follow_symlinks=False)
     try:
-        assert collect_orphan_install_states(installs) == [idle]
+        # An existing checkout no longer keeps an idle state (test_install_states_idle.py).
+        assert collect_orphan_install_states(installs) == [idle, present]
     finally:
         os.close(fd)
-    assert all(p.is_dir() for p in (fresh, leased, present)) and not idle.exists()
+    assert all(p.is_dir() for p in (fresh, leased)) and not idle.exists() and not present.exists()
 
 
 @pytest.mark.parametrize(("days", "reclaimed"), [(0, False), (1, True), (None, False)])
