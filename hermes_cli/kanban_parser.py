@@ -320,6 +320,9 @@ _SPECS = [
                   "blocked for a human; 'transient' marks a maybe-flaky failure. "
                   "Repeated same-kind re-blocks after unblock route the task to "
                   "triage to break unblock loops. Omit for a generic block."),
+        _arg("--resume-lane", choices=["ready", "review"],
+             help="Lane the unblock returns the card to. Omit to resume where it left off; "
+                  "a reviewer whose question the maker acts on sets 'ready'."),
     ], help="Mark one or more tasks blocked"),
     _cmd("schedule", [
         _TASK_ID,
@@ -331,6 +334,9 @@ _SPECS = [
     ], help="Park one or more tasks in Scheduled (waiting on time, not human input)"),
     _cmd("unblock", [
         _reason("Optional reason/note — recorded as a comment before unblocking. Quote multi-word reasons."),
+        _arg("--to", choices=["ready", "review"],
+             help="Override the lane the card resumes into (default: the block's recorded "
+                  "resume lane, else where it left off). Crossing lanes reassigns to that lane's owner."),
         _TASK_IDS,
     ], help="Return blocked/scheduled tasks to ready, or todo while parents remain open"),
     _cmd("request-review", [

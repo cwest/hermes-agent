@@ -199,6 +199,16 @@ KANBAN_BLOCK_SCHEMA = _schema(
                 "The others surface to a human. Omit only if none apply."
             ),
         },
+        "resume_lane": {
+            "type": "string",
+            "enum": ["ready", "review"],
+            "description": (
+                "Where the unblock sends the card. Omit to resume where it "
+                "left off. A reviewer asking a human for a pick the maker "
+                "acts on sets 'ready': the unblock hands the card to its "
+                "ready-lane owner instead of back to review."
+            ),
+        },
     },
     ["reason"],
 )
@@ -535,12 +545,21 @@ KANBAN_UNBLOCK_SCHEMA = _schema(
     "kanban_unblock",
     (
         "Unblock a Kanban task. It moves to ready when all parents are done, "
-        "or todo while any parent remains open. Orchestrator-only — only "
+        "or todo while any parent remains open; a card blocked from review "
+        "returns to review unless its block recorded resume_lane. Orchestrator-only — only "
         "profiles with the kanban toolset can unblock routed work; "
         "dispatcher-spawned task workers never see this tool."
     ),
     {
         "task_id": _prop("string", "Blocked task id to move to ready or parent-gated todo."),
+        "to": {
+            "type": "string",
+            "enum": ["ready", "review"],
+            "description": (
+                "Override the lane the card resumes into. Crossing to the "
+                "other lane reassigns it to that lane's owner."
+            ),
+        },
     },
     ["task_id"],
 )
