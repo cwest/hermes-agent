@@ -403,6 +403,47 @@ def test_js_checks_split_into_shards_with_vitest_capped_to_the_hosted_cores():
     assert _rewrite(out) == out
 
 
+JS_CHECKS_SHARDED = """\
+jobs:
+  check:
+    name: JS & TS checks (${{ matrix.shard }}/${{ strategy.job-total }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    runs-on: blacksmith-16vcpu-ubuntu-2404
+    timeout-minutes: 30
+    steps:
+      - name: Install WhatsApp bridge dependencies
+        if: matrix.shard == 2
+        run: npm ci
+      - name: Run all workspace checks
+        env:
+          OXLINT_WARN_BASE: ${{ steps.lint-base.outputs.base }}
+        run: just check-js-ci --shard "${{ matrix.shard }}/${{ strategy.job-total }}"
+"""
+
+
+def test_already_sharded_js_checks_multiply_their_shards_for_the_hosted_runner():
+    """Upstream's own 2-shard job on 16 vCPUs becomes 8 shards on 4-vCPU runners, each running
+    its checks one at a time with vitest's pool at the hosted core count. The shard total comes
+    from strategy.job-total, so the command needs only the concurrency and pool caps."""
+    mod = _load()
+    out = _rewrite(JS_CHECKS_SHARDED)
+    job = _yaml(out)["jobs"]["check"]
+    assert job["runs-on"] == "ubuntu-latest"
+    assert job["strategy"]["matrix"]["shard"] == list(range(1, 9))
+    run = job["steps"][1]
+    assert run["run"] == ('just check-js-ci --shard "${{ matrix.shard }}/${{ strategy.job-total }}"'
+                          " --concurrency 1")
+    assert run["env"] == {"OXLINT_WARN_BASE": "${{ steps.lint-base.outputs.base }}",
+                          "VITEST_MAX_WORKERS": 4}
+    # A step pinned to one shard keeps its shard: it still runs exactly once.
+    assert job["steps"][0]["if"] == "matrix.shard == 2"
+    assert f"# {mod.TIMEOUT_MARK} [1, 2]" in out
+    assert _rewrite(out) == out
+
+
 def test_js_checks_on_a_small_runner_stay_one_job():
     out = _rewrite(JS_CHECKS.replace("blacksmith-32vcpu", "blacksmith-4vcpu"))
     job = _yaml(out)["jobs"]["check"]

@@ -38,6 +38,13 @@ _SLICE_TOTAL = re.compile(r"(matrix\.slice\s*}}\s*/)(\d+)\b")
 # pool from the core count, so on a 4-vCPU runner they contend and per-test timeouts trip.
 _CHECKS_CMD = "just check-js-ci"
 _CHECKS_RUN = re.compile(rf"^(\s*)run:\s*{re.escape(_CHECKS_CMD)}\s*$")
+# Upstream's own sharded form of that job: a ``shard: [1..n]`` matrix whose run passes the shard
+# and ``strategy.job-total``, so a longer shard list re-splits the checks with no other edit.
+_SHARDED_CHECKS_RUN = re.compile(
+    rf'^(\s*)run:\s*({re.escape(_CHECKS_CMD)} --shard'
+    r' "\$\{\{ matrix\.shard \}\}/\$\{\{ strategy\.job-total \}\}")\s*$'
+)
+_SHARD_LIST = re.compile(r"^(\s*shard:\s*)\[([\d,\s]+)\]\s*$")
 _JOB_NAME = re.compile(r"^(    )name:\s*(.*?)\s*$")
 # An unsliced test job (the e2e suites) splits like the sliced ones: run_tests.sh reads
 # HERMES_TEST_SLICE and partitions from the checkout, so every slice agrees on the split.
@@ -168,6 +175,32 @@ def _shard_checks(job: list[str], size: tuple[int, int]) -> list[str]:
     shards = ", ".join(map(str, range(1, factor + 1)))
     out[r + 1:r + 1] = [f"{key}strategy:", f"{key}  fail-fast: false", f"{key}  matrix:",
                         f"{key}    shard: [{shards}]  # {MARK} one job"]
+    return out
+
+
+def _reshard_checks(job: list[str], size: tuple[int, int]) -> list[str]:
+    """An already-sharded JS workspace-checks job with upstream//hosted times its shards, each
+    running its checks one at a time with vitest's pool capped to the hosted vCPUs."""
+    upstream, hosted = size
+    factor = upstream // hosted
+    at = next((k for k, ln in enumerate(job) if _SHARDED_CHECKS_RUN.match(ln)), None)
+    lst = next((k for k, ln in enumerate(job) if _SHARD_LIST.match(ln)), None)
+    if at is None or lst is None or factor <= 1:
+        return job
+    s = _SHARD_LIST.match(job[lst])
+    assert s
+    old = [int(x) for x in s[2].split(",") if x.strip()]
+    if old != list(range(1, len(old) + 1)):
+        return job
+    out = list(job)
+    shards = ", ".join(map(str, range(1, len(old) * factor + 1)))
+    out[lst] = f"{s[1]}[{shards}]  # {MARK} [{s[2].strip()}]"
+    run = _SHARDED_CHECKS_RUN.match(out[at])
+    assert run
+    out[at] = f"{run[1]}run: {run[2]} --concurrency 1  # {MARK} no concurrency cap"
+    for st, en in reversed(_step_spans(out)):
+        if st <= at < en:
+            out[st:en] = _add_env(out[st:en], f"VITEST_MAX_WORKERS: {hosted}  # {MARK} the core count")
     return out
 
 
@@ -380,6 +413,7 @@ def _size_job(job: list[str]) -> list[str]:
         return job
     job = _lane_workers(job)
     job = _shard_checks(job, size)
+    job = _reshard_checks(job, size)
     job = _slice_suite(job, size)
     factor = size[0] // size[1]
     out = list(job)
