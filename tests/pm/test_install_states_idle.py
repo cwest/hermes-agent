@@ -108,6 +108,27 @@ def test_superseded_dependency_generations_are_retired_and_the_rest_kept(tmp_pat
     assert sorted(p.name for p in (state / "environments").iterdir()) == ["held", "sel", "young"]
 
 
+def test_retiring_a_generation_with_a_stale_lease_keeps_the_idle_clock(tmp_path):
+    """A superseded generation's lease dir with a file an exited process left goes with the
+    generation; pruning that file first would move the dir's mtime and make the state look used."""
+    from pm.install_states import _last_used
+
+    installs = tmp_path / "home" / "installs"
+    (tmp_path / "src").mkdir()
+    state = _state(installs, "aaaa", tmp_path / "src", generations=("sel", "old"))
+    stale = state / "leases" / "environments" / "old" / "exited-reader"
+    stale.parent.mkdir(parents=True)
+    stale.touch()
+    _age(state, 10)
+    before = _last_used(state)
+
+    assert retire_superseded_generations(installs) == [state / "environments" / "old"]
+
+    assert not stale.parent.exists()
+    assert _last_used(state) == before
+    assert time.time() - _last_used(state) > 9 * DAY
+
+
 def test_without_a_readable_selection_no_generation_is_retired(tmp_path):
     installs = tmp_path / "home" / "installs"
     (tmp_path / "src").mkdir()
@@ -182,6 +203,31 @@ def test_plan_lists_without_removing_or_restarting_the_idle_clock(tmp_path):
         (idle, "unused 30 days"), (kept / "environments" / "old", "superseded generation")]
     assert stale.exists() and stale.parent.stat().st_mtime == before
     assert (kept / "environments" / "old").is_dir()
+
+
+def test_pm_gc_counts_the_running_installs_own_generations_as_its_own(tmp_path, monkeypatch, capsys):
+    """The running install's collector runs before the store-wide sweep, so its superseded
+    generations are reported as dependency generations, not as some other checkout's."""
+    import pm.environments
+    import pm.paths
+    from pm import cli as pm_cli
+
+    installs = tmp_path / "home" / "installs"
+    running = tmp_path / "running"
+    running.mkdir()
+    state = _state(installs, install_key(running), running, generations=("sel", "old"))
+    _age(state / "environments", 3)
+    monkeypatch.setattr(pm.environments, "installs_root", lambda: installs)
+    monkeypatch.setattr(pm.paths, "repo_root", lambda: running)
+    monkeypatch.setattr(pm.paths, "writable_store_root", lambda: tmp_path / "store")
+    monkeypatch.setattr("pm.lock.Facts", lambda root: None)
+    monkeypatch.setattr(pm_cli, "_gc_store", lambda store, facts: (0, 0))
+
+    assert pm_cli.cmd_gc(None) == 0
+
+    out = capsys.readouterr().out
+    assert "removed 1 dependency generations" in out and "0 superseded generation(s)" in out
+    assert sorted(p.name for p in (state / "environments").iterdir()) == ["sel"]
 
 
 def test_pm_gc_dry_run_reports_the_reclaimable_total_and_removes_nothing(tmp_path, monkeypatch, capsys):

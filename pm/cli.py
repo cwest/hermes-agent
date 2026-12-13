@@ -658,20 +658,22 @@ def cmd_gc(args) -> int:
     store = Store(writable_store_root())
     facts = _facts() if store.root == _store().root else Facts(store.root / "facts.json")
     from pm.install_states import collect_orphan_install_states, retire_superseded_generations
-    # Orphans first: a deleted checkout's tool pins are released in this same pass.
-    orphans = collect_orphan_install_states(installs_root())
-    superseded = retire_superseded_generations(installs_root())
-    removed, kept = _gc_store(store, facts)
     from hermes_cli.runtime_state import collect_generations
     from pm.environments import install_state_dir
     from pm.paths import repo_root
     from pm.runtime import collect_runtime_generations
+    # Orphans first: a deleted checkout's tool pins are released in this same pass.
+    orphans = collect_orphan_install_states(installs_root())
+    removed, kept = _gc_store(store, facts)
+    # The running install's own collector goes before the store-wide sweep, so its generations
+    # are counted here and its interrupted publication is recovered rather than skipped.
     leased: list[Path] = []
     generations = collect_generations(repo_root(), leased_generations=leased)
     runtimes = collect_runtime_generations(install_state_dir(repo_root()) / "pm-runtime")
+    superseded = retire_superseded_generations(installs_root())
     print(f"gc: removed {removed}, kept {kept}; removed {len(generations)} dependency generations, "
           f"{len(runtimes)} PM runtime generations, {len(orphans)} install state dir(s) of deleted or unused "
-          f"checkouts, {len(superseded)} superseded generation(s) of other checkouts")
+          f"checkouts, {len(superseded)} superseded generation(s)")
     if leased:
         # A live lease means a process still boots from that generation (a dashboard service
         # started before the last rebuild, a TUI gateway it spawned, ...). Name the culprits:

@@ -278,17 +278,20 @@ def _superseded_test_environments(state: Path) -> list[Path]:
             and generation.is_dir() and not generation.is_symlink()]
 
 
-def _superseded(state: Path, held=None) -> list[Path]:
-    from hermes_cli.runtime_state import leases_held
-
-    return _superseded_environments(state, held or leases_held) + _superseded_test_environments(state)
+def _superseded(state: Path) -> list[Path]:
+    """Read-only: pruning a stale lease file moves its lease dir's mtime, which :func:`_last_used`
+    reads, so the probe alone would make an idle state look used."""
+    return _superseded_environments(state, _lease_held_readonly) + _superseded_test_environments(state)
 
 
 def retire_superseded_generations(installs: Path) -> list[Path]:
     """Remove the superseded generations of every state under *installs*; returns what went.
 
     Each state is re-read under its install lock and the test environment's build lock, which
-    every selection change holds, so nothing selected or being built is listed."""
+    every selection change holds, so nothing selected or being built is listed. A removed
+    generation's lease dir goes with it, so no stale lease file is left to move the idle clock."""
+    from hermes_cli.runtime_state import collect_lease_dirs
+
     if not installs.is_dir():
         return []
     removed: list[Path] = []
@@ -303,6 +306,7 @@ def retire_superseded_generations(installs: Path) -> list[Path]:
                 shutil.rmtree(long_root(generation), ignore_errors=True)
                 if not generation.exists():
                     removed.append(generation)
+            collect_lease_dirs(state / "leases" / "environments", state / "environments")
     return removed
 
 
@@ -335,7 +339,7 @@ def reclaim_plan(installs: Path) -> list[tuple[Path, str]]:
             plan.append((state, reason))
         elif state.is_dir():
             plan += [(generation, "superseded generation")
-                     for generation in _superseded(state, _lease_held_readonly)]
+                     for generation in _superseded(state)]
     return plan
 
 
