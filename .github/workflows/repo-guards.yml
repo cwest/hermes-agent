@@ -65,10 +65,10 @@ permissions:
 jobs:
   guards:
     name: Repository guards
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ inputs.commit }}
           # Full history: merge bases (history, contributors, prompt surface, lockfile diff,

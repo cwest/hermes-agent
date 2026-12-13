@@ -49,9 +49,9 @@ env:
 jobs:
   validate:
     name: Verify Light candidate claim
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     environment: release-signing
-    timeout-minutes: 10
+    timeout-minutes: 30  # fork: hosted runner; upstream 10
     permissions:
       contents: read
     outputs:
@@ -59,7 +59,7 @@ jobs:
       payload-version: ${{ steps.admission.outputs.payload-version }}
       public-root: ${{ steps.admission.outputs.public-root }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -124,12 +124,12 @@ jobs:
   build-darwin-arm64:
     name: light darwin-arm64
     needs: [validate]
-    runs-on: ${{ vars.MACOS_BUILD_RUNNER || 'blacksmith-12vcpu-macos-15' }}
+    runs-on: ${{ vars.MACOS_BUILD_RUNNER || 'macos-latest' }}
     environment: release-signing
     cache-mode: read
     continue-on-error: true
     # Notarization waits on Apple's queue; a stuck one fails here instead of holding the run.
-    timeout-minutes: 120
+    timeout-minutes: 360  # fork: hosted runner; upstream 120
     outputs:
       staged: ${{ steps.stage.outcome }}
     env: &light-env
@@ -153,7 +153,7 @@ jobs:
 
       # The admitted commit, never a tag ref: this job holds signing credentials.
       - &admitted-checkout
-        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.sha }}
           fetch-depth: 1
@@ -235,7 +235,7 @@ jobs:
 
       - name: Build and package
         shell: bash
-        timeout-minutes: 100
+        timeout-minutes: 300  # fork: hosted runner; upstream 100
         env:
           PYTHONUTF8: '1'
           # Without these nothing logs while Apple's notary queue is slow.
@@ -268,7 +268,7 @@ jobs:
       - name: Stage the macOS packages
         id: stage
         shell: bash
-        timeout-minutes: 15
+        timeout-minutes: 45  # fork: hosted runner; upstream 15
         env: &r2-writer
           CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
           CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
@@ -290,15 +290,15 @@ jobs:
     environment: release-signing
     cache-mode: read
     continue-on-error: true
-    timeout-minutes: 90
+    timeout-minutes: 270  # fork: hosted runner; upstream 90
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x64
-            runner: blacksmith-32vcpu-windows-2025
+            runner: windows-latest
           - arch: arm64
-            runner: windows-latest-32-arm-core
+            runner: windows-11-arm
     # Each leg sets only its own output, so neither overwrites the other's.
     outputs:
       staged-x64: ${{ steps.stage.outputs.staged-x64 }}
@@ -356,7 +356,7 @@ jobs:
 
       - name: Build and package
         shell: bash
-        timeout-minutes: 60
+        timeout-minutes: 180  # fork: hosted runner; upstream 60
         env:
           PYTHONUTF8: '1'
           # Signature outputs are separate from the prepared dependency snapshot.
@@ -382,7 +382,7 @@ jobs:
       - name: Stage the Windows package
         id: stage
         shell: bash
-        timeout-minutes: 15
+        timeout-minutes: 45  # fork: hosted runner; upstream 15
         env: *r2-writer
         run: |
           arch=${{ matrix.arch }}
@@ -395,11 +395,11 @@ jobs:
     name: Assemble the Light Windows bundle
     needs: [validate, build-win32]
     if: needs.build-win32.outputs.staged-x64 == 'true' && needs.build-win32.outputs.staged-arm64 == 'true'
-    runs-on: blacksmith-32vcpu-windows-2025
+    runs-on: windows-latest
     environment: release-signing
     cache-mode: read
     continue-on-error: true
-    timeout-minutes: 45
+    timeout-minutes: 135  # fork: hosted runner; upstream 45
     outputs:
       staged: ${{ steps.stage.outcome }}
     env: *light-env
@@ -433,7 +433,7 @@ jobs:
           command: pnpm install --frozen-lockfile --filter "{./apps/desktop}..." --ignore-scripts
 
       - name: Retrieve the Light packages
-        timeout-minutes: 15
+        timeout-minutes: 45  # fork: hosted runner; upstream 15
         shell: bash
         env: *r2-writer
         run: |
@@ -456,7 +456,7 @@ jobs:
       - name: Stage the Windows bundles
         id: stage
         shell: bash
-        timeout-minutes: 15
+        timeout-minutes: 45  # fork: hosted runner; upstream 15
         env: *r2-writer
         run: |
           python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- \

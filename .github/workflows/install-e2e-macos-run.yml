@@ -70,7 +70,7 @@ on:
         type: string
         default: ''
       bundle-arch:
-        description: 'Architecture of the bundled pair. Only arm64 (blacksmith-12vcpu-macos-15) runs: there is no Intel macOS leg.'
+        description: 'Architecture of the bundled pair. Only arm64 (macos-latest) runs: there is no Intel macOS leg.'
         required: false
         type: string
         default: arm64
@@ -109,7 +109,7 @@ jobs:
     if: >-
       inputs.install-method == 'desktop-installer@latest' && inputs.tag-has-desktop
       && contains(fromJSON('["open-app-update", "hermes-desktop-app-update", "hermes-update", "installer-script", "installer-script+desktop"]'), inputs.update-method)
-    runs-on: blacksmith-12vcpu-macos-latest
+    runs-on: macos-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
 
     steps:
@@ -121,7 +121,7 @@ jobs:
 
       # Full history: the driver bare-clones this checkout as the repo the
       # installer/updater talk to.
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ inputs.tested-commit || inputs.commit || github.sha }}
           fetch-depth: 0
@@ -133,7 +133,7 @@ jobs:
       - name: Set up driver tools only
         id: tools
         uses: ./.github/actions/setup-pm
-        timeout-minutes: 8
+        timeout-minutes: 24  # fork: hosted runner; upstream 8
         continue-on-error: true
         with:
           toolchain: all
@@ -145,7 +145,7 @@ jobs:
       - name: Set up driver tools only (second try)
         if: steps.tools.outcome == 'failure'
         uses: ./.github/actions/setup-pm
-        timeout-minutes: 8
+        timeout-minutes: 24  # fork: hosted runner; upstream 8
         with:
           toolchain: all
           packages: ffmpeg
@@ -155,13 +155,13 @@ jobs:
 
       - name: Install locked chat driver dependencies
         shell: bash
-        timeout-minutes: 8
+        timeout-minutes: 24  # fork: hosted runner; upstream 8
         run: just js-install-tests
 
       - name: Fetch the run's shared leg inputs
         if: inputs.inputs-artifact != ''
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 15  # fork: hosted runner; upstream 5
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: ${{ inputs.inputs-artifact }}
@@ -176,7 +176,7 @@ jobs:
       - name: Fetch HEAD's pre-downloaded default tools
         if: inputs.pm-fetch-artifact != '' && inputs.update-ref == 'HEAD'
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 15  # fork: hosted runner; upstream 5
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: ${{ inputs.pm-fetch-artifact }}
@@ -192,7 +192,7 @@ jobs:
       # gateway.pid records; on macOS that fingerprint is psutil's, as gateway.status reads it.
       - name: Install the leg retry's dependency
         shell: bash
-        timeout-minutes: 5
+        timeout-minutes: 15  # fork: hosted runner; upstream 5
         env:
           # A dead index fails in about a minute instead of uv's default 30 s x 3 per request.
           UV_HTTP_TIMEOUT: '20'

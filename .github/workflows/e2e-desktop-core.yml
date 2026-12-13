@@ -80,7 +80,7 @@ jobs:
     name: Desktop core E2E (Linux, ${{ matrix.shard }}/${{ strategy.job-total }})
     # Direct dispatch defines specs and app_run_id, not the caller's run_core switch.
     if: github.event_name == 'workflow_dispatch' || inputs.run_core == true
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     # Each shard stops after 5 failures (maxFailures); this bound is for a hang.
     timeout-minutes: 30
     strategy:
@@ -93,7 +93,7 @@ jobs:
     env:
       APP_RUN_ID: ${{ inputs.app_run_id }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           # A saved app is tested by the dispatched ref's specs; `commit` names a build.
           ref: ${{ inputs.app_run_id == '' && inputs.commit || '' }}
@@ -250,12 +250,12 @@ jobs:
   deflake:
     name: Desktop core E2E deflake (Linux)
     if: inputs.deflake_specs != ''
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     # Five passes of the six slowest specs in shard-weights.json take ~63 minutes
     # on one worker. Leave room for setup, packaging and runner variance.
     timeout-minutes: 90
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ inputs.commit }}
 
