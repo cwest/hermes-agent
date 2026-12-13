@@ -1008,7 +1008,8 @@ def _cmd_block(args: argparse.Namespace) -> int:
             return f"Blocked {tid}{suffix}"
 
         op = _commented(conn, reason, author, "BLOCKED", lambda tid: kb.block_task(
-            conn, tid, reason=reason, kind=kind, expected_run_id=_worker_run_id_for(tid)))
+            conn, tid, reason=reason, kind=kind, expected_run_id=_worker_run_id_for(tid),
+            resume_lane=getattr(args, "resume_lane", None)))
         return _bulk_apply(ids, op, ok_msg, lambda tid: f"cannot block {tid}")
 
 
@@ -1050,9 +1051,10 @@ def _cmd_unblock(args: argparse.Namespace) -> int:
     author = _profile_author() if reason else None
     suffix = f": {reason}" if reason else ""
     allow_loop_parked = len(ids) == 1 and _acts_for_a_person()
+    to = getattr(args, "to", None)
     with kbc.connect_closing() as conn:
         op = _commented(conn, reason, author, "UNBLOCK",
-                        lambda tid: kb.unblock_task(conn, tid, allow_loop_parked=allow_loop_parked))
+                        lambda tid: kb.unblock_task(conn, tid, to=to, allow_loop_parked=allow_loop_parked))
         return _bulk_apply(ids, op, lambda tid: f"Unblocked {tid}{suffix}",
                            lambda tid: f"cannot unblock {tid} ({HELD_REASON})" if is_loop_parked(conn, tid)
                            else f"cannot unblock {tid} (not blocked/scheduled?)")
