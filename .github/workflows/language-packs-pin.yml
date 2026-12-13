@@ -11,7 +11,7 @@ concurrency:
 jobs:
   propose:
     if: github.repository == 'NousResearch/hermes-agent' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.LANGUAGE_PACKS_PIN == 'on'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     environment: trusted-automation
     timeout-minutes: 10
     steps:

@@ -47,7 +47,7 @@ jobs:
     name: warm ${{ matrix.producer }} win32-arm64
     if: github.repository == 'NousResearch/hermes-agent' && github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 180  # fork: hosted runner; upstream 60
     strategy:
       fail-fast: false
       matrix:
@@ -55,9 +55,9 @@ jobs:
           # The runner labels must match the consumers': the restore key carries
           # the runner image identity.
           - producer: desktop
-            runner: windows-latest-32-arm-core
+            runner: windows-11-arm
           - producer: payload-test
-            runner: windows-latest-8-core-arm
+            runner: windows-11-arm
     env:
       HERMES_DESKTOP_VARIANT: bundled
       ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
@@ -83,7 +83,7 @@ jobs:
           }
           try { Set-MpPreference -DisableRealtimeMonitoring $true } catch { Write-Host 'Could not disable windows defender' }
 
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
@@ -97,7 +97,7 @@ jobs:
 
       - name: Restore dependency candidates
         id: deps-cache
-        timeout-minutes: 12
+        timeout-minutes: 36  # fork: hosted runner; upstream 12
         continue-on-error: true
         uses: ./.github/actions/desktop-build-cache
         with:
@@ -127,7 +127,7 @@ jobs:
 
       - name: Save dependency candidates
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        timeout-minutes: 10
+        timeout-minutes: 30  # fork: hosted runner; upstream 10
         continue-on-error: true
         uses: ./.github/actions/desktop-build-cache
         with:

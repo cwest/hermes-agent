@@ -43,7 +43,7 @@ jobs:
       github.repository == 'NousResearch/hermes-agent' &&
       github.event_name != 'pull_request' &&
       github.event_name != 'pull_request_target'
-    runs-on: blacksmith-8vcpu-windows-2025
+    runs-on: windows-latest
     environment: release-signing
     timeout-minutes: 45
     permissions:
@@ -64,7 +64,7 @@ jobs:
       AZURE_SIGN_PROFILE: ${{ vars.AZURE_SIGN_PROFILE }}
       AZURE_SIGN_PUBLISHER: ${{ vars.AZURE_SIGN_PUBLISHER }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ inputs.sha || github.sha }}
           persist-credentials: false
@@ -180,14 +180,14 @@ jobs:
       needs.sign.outputs.changed == 'true' &&
       github.event_name != 'workflow_call' &&
       inputs.reusable != true
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     environment: trusted-automation
     timeout-minutes: 10
     permissions:
       contents: write
       pull-requests: write
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: main
 

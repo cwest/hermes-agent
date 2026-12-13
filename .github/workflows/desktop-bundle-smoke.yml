@@ -133,9 +133,9 @@ jobs:
     # on the installed MSIX exe under C:\Program Files\WindowsApps ("Access is denied."), which
     # fails the launch before the app runs (rc.2-v1.0.4).
     runs-on: >-
-      ${{ inputs.platform == 'darwin' && 'blacksmith-6vcpu-macos-15'
-          || inputs.platform == 'win32' && (inputs.arch == 'arm64' && 'windows-latest-32-arm-core' || 'windows-2025')
-          || (inputs.arch == 'arm64' && 'blacksmith-4vcpu-ubuntu-2404-arm' || 'blacksmith-4vcpu-ubuntu-2404') }}
+      ${{ inputs.platform == 'darwin' && 'macos-latest'
+          || inputs.platform == 'win32' && (inputs.arch == 'arm64' && 'windows-11-arm' || 'windows-2025')
+          || (inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest') }}
     # windows-11-arm runners are much slower (the dependency install alone runs 12+ minutes and
     # the MSIX leg exceeds 30 total); x64 legs complete in ~14.
     timeout-minutes: ${{ inputs.platform == 'win32' && 45 || 30 }}
@@ -176,7 +176,7 @@ jobs:
             echo "SMOKE_ROOT=$RUNNER_TEMP/desktop-bundle-smoke" >> "$GITHUB_ENV"
           fi
 
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           # A dispatch tests the artifact of `sha` with the dispatched ref's scripts.
           # Channel and commit claims use the trusted controller's smoke driver so pre-PR
@@ -188,7 +188,7 @@ jobs:
       # its step here instead of holding the job to its 30-45 minute limit.
       - name: Set up driver tools only
         id: tools
-        timeout-minutes: 15
+        timeout-minutes: 45  # fork: hosted runner; upstream 15
         uses: ./.github/actions/setup-pm
         with:
           toolchain: all
@@ -199,13 +199,13 @@ jobs:
 
       - name: Install locked chat driver dependencies
         id: dependencies
-        timeout-minutes: 10
+        timeout-minutes: 30  # fork: hosted runner; upstream 10
         shell: bash
         run: just js-install-tests
 
       - name: Fetch one exact downloadable artifact
         id: artifact
-        timeout-minutes: 15
+        timeout-minutes: 45  # fork: hosted runner; upstream 15
         shell: bash
         run: |
           set -euo pipefail
@@ -264,7 +264,7 @@ jobs:
 
       - name: Install Linux desktop runtime libraries
         if: runner.os == 'Linux'
-        timeout-minutes: 10
+        timeout-minutes: 30  # fork: hosted runner; upstream 10
         shell: bash
         run: |
           set -euo pipefail
