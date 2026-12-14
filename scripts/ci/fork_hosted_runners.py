@@ -12,7 +12,9 @@ this script (the commit carrying it has a ``Fork-Regenerate:`` trailer), so the
 fork patch never has to rebase 40 hand-edited workflow files through upstream
 churn. A Blacksmith reference this table does not cover fails the run instead of
 being left to queue. Literal ``timeout-minutes`` in a file that used a 12+ vCPU
-runner are scaled for the 4-vCPU hosted runner that replaces it.
+runner are scaled for the 4-vCPU hosted runner that replaces it. The contributor
+check is measured against the branch a change targets, not the ``main`` mirror
+(``fork_mainline.py``).
 
     python scripts/ci/fork_hosted_runners.py            # rewrite in place
     python scripts/ci/fork_hosted_runners.py --check    # exit 1 if a rewrite is due
@@ -27,6 +29,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fork_mainline import retarget_mainline
 from fork_runner_sizing import size_jobs
 
 # name -> (replacement repo, pinned commit, version comment)
@@ -93,7 +96,7 @@ def _action(m: re.Match) -> str:
 
 def rewrite(text: str) -> tuple[str, list[tuple[int, str]]]:
     """Rewrite one file's text; returns (text, [(line number, unhandled line)])."""
-    text = size_jobs(text)
+    text = retarget_mainline(size_jobs(text))
     out, problems = [], []
     large = any(
         _LARGE_RUNNER.search(_COMMENT.split(ln, maxsplit=1)[0]) for ln in text.splitlines()
