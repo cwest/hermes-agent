@@ -2315,7 +2315,7 @@ def release_stale_claims(
         "WHERE status = 'running' AND claim_expires IS NOT NULL "
         "  AND claim_expires < ?", (now,),
     ).fetchall()
-    from hermes_cli.kanban_owner_recovery import owner_reclaim_blocked, owner_reclaim_blocked_after_kill, owner_stop_cause, reclaim_error
+    from hermes_cli.kanban_owner_recovery import owner_ended_cause, owner_reclaim_blocked, owner_reclaim_blocked_after_kill, reclaim_error
     for row in stale:
         if owner_reclaim_blocked(conn, row["id"]):
             continue
@@ -2346,7 +2346,7 @@ def release_stale_claims(
             if owner_reclaim_blocked_after_kill(conn, row["id"], signalled=bool(termination.get("termination_attempted"))):
                 continue
             retry_status, error = _retry_status_for_run(conn, row["id"]), reclaim_error(conn, row["id"], row["claim_lock"])
-            stop_cause = owner_stop_cause(conn, row["id"])  # the owner's own restart ended it: never charged
+            stop_cause = owner_ended_cause(conn, row["id"])  # the owner's restart or startup ended it: never charged
             cur = conn.execute(
                 "UPDATE tasks SET status = ?, claim_lock = NULL, "
                 "claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL "
