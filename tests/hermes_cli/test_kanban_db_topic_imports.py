@@ -22,6 +22,6 @@ TOPIC_MODULES = sorted(f"hermes_cli.{p.stem}" for p in (REPO / "hermes_cli").glo
 def test_topic_module_imports_first_in_a_fresh_interpreter(module: str) -> None:
     proc = subprocess.run(
         [sys.executable, "-c", f"import {module}"],
-        cwd=REPO, capture_output=True, text=True, timeout=120,
+        cwd=REPO, capture_output=True, text=True, timeout=120, check=False,
     )
     assert proc.returncode == 0, proc.stderr
