@@ -209,6 +209,20 @@ jobs:
 
       # ── python or catalog lane: contributor attribution ───────────────────────────────────
 
+      - name: Measure contributors against the branch this change targets (fork)
+        if: ${{ !cancelled() && (inputs.python || inputs.catalog) }}
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -z "$BASE_REF" ]; then
+            git update-ref refs/remotes/origin/main HEAD
+            echo "no PR base: origin/main -> HEAD, no new commits to attribute"
+            exit 0
+          fi
+          git fetch --no-tags --quiet origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+          git update-ref refs/remotes/origin/main "refs/remotes/origin/$BASE_REF"
+          echo "origin/main -> origin/$BASE_REF ($(git rev-parse --short origin/main))"
+
       - name: Check for unmapped contributor emails
         id: check-emails
         if: ${{ !cancelled() && (inputs.python || inputs.catalog) }}

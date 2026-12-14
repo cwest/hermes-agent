@@ -246,6 +246,8 @@ def test_a_reset_never_lands_between_the_epoch_check_and_the_add(tmp_path):
         paused, resume, reached, inside = (threading.Event() for _ in range(4))
         order: list[str] = []
 
+        # Each trace returns itself only for the frame it watches: line-tracing the rest of the refresh
+        # (the HTTP client and the endpoint) slows it past the waits below on a contended runner.
         def worker_trace(frame, event, arg):  # a scheduler pause only: no return value or branch is patched
             if frame.f_code is pcw.PromptCacheWarmer._add_to_session_totals.__code__:
                 if event == "call":
@@ -253,16 +255,20 @@ def test_a_reset_never_lands_between_the_epoch_check_and_the_add(tmp_path):
                     assert resume.wait(10)
                 elif event == "return":
                     order.append("add")
-            return worker_trace
+                return worker_trace
+            return None
 
         def reset_trace(frame, event, arg):
-            if frame.f_code is pcw.session_totals_lock.__code__ and event == "return":
-                reached.set()  # the reset holds the lock object and is entering it
-            elif frame.f_code is AIAgent.reset_session_state.__code__ and event == "line" and reached.is_set():
-                if not inside.is_set():  # the first statement past the ``with``: the lock was acquired
-                    order.append("reset")
+            if frame.f_code is pcw.session_totals_lock.__code__:
+                if event == "return":
+                    reached.set()  # the reset holds the lock object and is entering it
+                return reset_trace
+            if frame.f_code is AIAgent.reset_session_state.__code__:
+                if event == "line" and reached.is_set() and not inside.is_set():
+                    order.append("reset")  # the first statement past the ``with``: the lock was acquired
                     inside.set()
-            return reset_trace
+                return reset_trace
+            return None
 
         def traced(target, trace, *args):
             sys.settrace(trace)
