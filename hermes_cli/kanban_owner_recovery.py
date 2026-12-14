@@ -4,6 +4,15 @@ from pathlib import Path
 import time
 import psutil
 
+#: The stop cause booked for an attempt its owner never served because the owner was still starting.
+OWNER_STARTING = "Gateway starting"
+#: How long after the owning gateway's own start a run still counts as spawned into its startup. Covers
+#: the per-profile MCP discovery, platform connects and the first workers' interpreter warm-up seen after
+#: a restart (runs spawned up to ~4 min in never reached a live owner); bounded so a worker that is
+#: genuinely broken is charged again once the gateway is up.
+OWNER_STARTUP_GRACE_SECONDS = 300
+_HELLO_TIMEOUT = "managed_worker_hello_timeout"
+
 
 def _owner_receipt(conn, task_id):
     """The parsed ``owner_admitted`` receipt of the task's CURRENT run, or None.
@@ -79,6 +88,68 @@ def owner_stop_cause(conn, task_id):
         return None
     from gateway.session_bot_outcome import owner_stopped
     return str(result['interrupt_message']) if owner_stopped(result) else None
+
+
+def _gateway_start():
+    """``(pid, start_time)`` from the host gateway's own loop heartbeat, or None when unreadable.
+
+    The gateway writes ``start_time`` (its runner's init, before MCP discovery and platform
+    connects) into the file at boot and rewrites it every interval, so it names the gateway that
+    owns the board's workers now.
+    """
+    from gateway.shutdown_watchdog import get_loop_heartbeat_path
+    from hermes_constants import get_default_hermes_root
+    try:
+        beat = json.loads(get_loop_heartbeat_path(get_default_hermes_root()).read_text(encoding="utf-8-sig"))
+        return int(beat["pid"]), float(beat["start_time"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def owner_startup_cause(conn, task_id):
+    """``OWNER_STARTING`` when the task's CURRENT run never reached a live owner because the owner
+    was still starting, else None.
+
+    A run spawned into a gateway that has not finished starting fails one step after the restart
+    that killed its predecessor: its managed worker never says hello, or it never heartbeats and
+    its claim expires. That is the restart, not the card. The evidence, all required:
+
+      * the run never bound an interpreter and never heartbeat (``task_runs.last_heartbeat_at``:
+        ``tasks.last_heartbeat_at`` carries the previous run's beat across a re-claim);
+      * an owner that admitted the run recorded only a hello timeout as its loss, and is the
+        gateway whose start is on record (its receipt's pid); a run no owner admitted records no
+        loss (the crash sweep never asks about one: it has no owner note to fold in);
+      * the run started inside ``OWNER_STARTUP_GRACE_SECONDS`` of that gateway's own start.
+
+    Anything unreadable is no evidence, and the attempt counts.
+    """
+    if _latest_run_event(conn, task_id, 'worker_bound'):
+        return None
+    run = conn.execute(
+        "SELECT r.started_at, r.last_heartbeat_at FROM tasks t JOIN task_runs r ON r.id=t.current_run_id "
+        "WHERE t.id=?", (task_id,)).fetchone()
+    if run is None or run['last_heartbeat_at'] is not None:
+        return None
+    lost = str(_latest_run_event(conn, task_id, 'worker_lost').get('reason') or '')
+    receipt = _owner_receipt(conn, task_id)
+    if lost != (_HELLO_TIMEOUT if receipt is not None else ''):
+        return None
+    gateway = _gateway_start()
+    from hermes_cli import kanban_db as kb
+    started_at = kb._to_epoch(run['started_at'])
+    if gateway is None or started_at is None:
+        return None
+    pid, gateway_started = gateway
+    if receipt is not None and receipt.get('pid') != pid:
+        return None
+    if not gateway_started <= started_at <= gateway_started + OWNER_STARTUP_GRACE_SECONDS:
+        return None
+    return OWNER_STARTING
+
+
+def owner_ended_cause(conn, task_id):
+    """Why the owner, not the card, ended the current run: its own stop, or its startup. Else None."""
+    return owner_stop_cause(conn, task_id) or owner_startup_cause(conn, task_id)
 
 
 def _has_worker_pid(conn, task_id) -> bool:
@@ -284,10 +355,10 @@ def apply_attempt_note(conn, task_id, pid, dead) -> None:
             # Keep the worker's last output that _classify_dead_worker appended.
             dead.error_text = (f"pid {pid} exited cleanly after its managed worker was lost."
                                + dead.error_text.removeprefix(_PROTOCOL_VIOLATION_ERROR))
-    stop_cause = owner_stop_cause(conn, task_id)
+    stop_cause = owner_ended_cause(conn, task_id)
     if stop_cause and not (dead.rate_limited or dead.protocol_violation):
-        # The owner's own restart/shutdown ended the attempt, not the card: the reaper keeps it
-        # out of the breaker accounting.
+        # The owner's own restart/shutdown, or its unfinished startup, ended the attempt, not the
+        # card: the reaper keeps it out of the breaker accounting.
         dead.owner_stopped = stop_cause
         dead.event_payload["owner_stopped"] = stop_cause
         note = f"{note}: {stop_cause}, requeued without counting a failure"
