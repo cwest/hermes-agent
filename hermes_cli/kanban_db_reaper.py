@@ -48,8 +48,9 @@ class _DeadWorker:
     """``KANBAN_OWNER_UNAVAILABLE_EXIT_CODE``: the profile owner stopped answering —
     requeued uncharged, bounded by its own streak (``kanban_db_owner_unavailable``)."""
     owner_stopped: Optional[str] = None
-    """The stop cause the owner recorded when its own restart/shutdown interrupted the run
-    (``owner_stop_cause``): requeued and kept out of ``crash_details``, so never charged."""
+    """The cause the owner recorded when its own restart/shutdown interrupted the run, or
+    ``Gateway starting`` for a run spawned into its unfinished startup (``owner_ended_cause``):
+    requeued and kept out of ``crash_details``, so never charged."""
 
     @property
     def run_outcome(self) -> str:

@@ -643,7 +643,15 @@ admission `interrupted` with the stop cause it sent (`Gateway restarting` /
 cause, record `owner_stopped` on the run, and requeue the card to its prior lane
 without counting a failure, so a restart can never trip the breaker. The cause
 is the discriminator, not the exit code: a worker that exits `130` for a user's
-Stop, or with no owner at all, still counts. The worker also writes its exit code as the
+Stop, or with no owner at all, still counts. The same holds one step later, for
+a run spawned into a gateway that has not finished starting: if the run never
+bound a worker and never heartbeat, started within five minutes of the owning
+gateway's own start (the `start_time` in its loop heartbeat,
+`state/gateway.heartbeat`), and its owner recorded only a hello timeout
+(`managed_worker_hello_timeout`), or no owner admitted it and its claim expired,
+the run is booked `owner_stopped: Gateway starting` and requeued uncharged. The
+same failure later in the gateway's life, or after the run reached its worker,
+still counts. The worker also writes its exit code as the
 last line of its own log (`[kanban-worker-exit] rc=<code>`), so a per-tick
 `hermes kanban dispatch` process — which never reaped the worker and cannot
 read its exit status — books the same death the same way the gateway-embedded
