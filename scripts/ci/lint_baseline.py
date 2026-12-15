@@ -360,17 +360,23 @@ def _base_worktree(repo: Path, base_sha: str) -> Generator[Path]:
     The base side must see only base files: ty resolves imports from the checkout it runs in
     and ruff merges the configs above each file, so a sparse copy beside the HEAD tree would
     type-check base code against HEAD modules.
+
+    The worktree goes under the primary checkout's gitignored ``.worktrees/`` (resolved from the
+    common git dir, so a run from a linked worktree still lands there), where every worktree of
+    the repo lives; the pid keeps concurrent runs on the same base apart.
     """
     # Strip snapshot GIT_WORK_TREE/GIT_INDEX_FILE (set by scripts/check --staged/--commit) so
     # `git worktree add` operates on the temporary worktree instead of refusing GIT_WORK_TREE.
     wt_env = {k: v for k, v in os.environ.items() if k not in ("GIT_WORK_TREE", "GIT_INDEX_FILE")}
-    with tempfile.TemporaryDirectory(prefix="hermes-lint-base-") as tmp:
-        wt = Path(tmp) / "base"
-        _git(repo, "worktree", "add", "--detach", str(wt), base_sha, env=wt_env)
-        try:
-            yield wt
-        finally:
-            _git(repo, "worktree", "remove", "--force", str(wt), check=False, env=wt_env)
+    common_dir = _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", env=wt_env).stdout.strip()
+    wt = Path(common_dir).parent / ".worktrees" / f"lint-base-{base_sha[:12]}-{os.getpid()}"
+    _git(repo, "worktree", "add", "--detach", str(wt), base_sha, env=wt_env)
+    try:
+        yield wt
+    finally:
+        _git(repo, "worktree", "remove", "--force", str(wt), check=False, env=wt_env)
+        shutil.rmtree(wt, ignore_errors=True)
+        _git(repo, "worktree", "prune", check=False, env=wt_env)
 
 
 def _baseline_matches(baseline_dir: Path | None, expected_sha: str, expected_cfg_hash: str) -> bool:
