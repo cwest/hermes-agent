@@ -45,7 +45,7 @@ def _make_fake_tools(tmp_path: Path) -> tuple[str, str]:
         "if '--version' in args:\n"
         "    print('ruff 0.15.13')\n"
         "    sys.exit(0)\n"
-        "files = args[args.index('--') + 1:] if '--' in args else [str(p) for p in pathlib.Path('.').rglob('*.py')]\n"
+        "files = args[args.index('--') + 1:] if '--' in args else [str(p) for p in pathlib.Path('.').rglob('*.py') if '.worktrees' not in p.parts]\n"
         "out = []\n"
         "for rel in files:\n"
         "    p = pathlib.Path(rel)\n"
@@ -63,7 +63,7 @@ def _make_fake_tools(tmp_path: Path) -> tuple[str, str]:
         "if '--version' in args:\n"
         "    print('ty 1.1.0')\n"
         "    sys.exit(0)\n"
-        "files = args[args.index('--') + 1:] if '--' in args else [str(p) for p in pathlib.Path('.').rglob('*.py')]\n"
+        "files = args[args.index('--') + 1:] if '--' in args else [str(p) for p in pathlib.Path('.').rglob('*.py') if '.worktrees' not in p.parts]\n"
         "out = []\n"
         "for rel in files:\n"
         "    p = pathlib.Path(rel)\n"
@@ -95,6 +95,9 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str]:
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "config", "user.email", "t@example.com")
     _git(repo, "config", "user.name", "t")
+    # Like the real repo: the base worktree nests under .worktrees/, and full-tree ty/ruff runs
+    # honour .gitignore, so without this a host lacking a global ignore for it sees base files.
+    (repo / ".gitignore").write_text(".worktrees/\n", encoding="utf-8")
     shutil.copy2(REPO / "pyproject.toml", repo / "pyproject.toml")
     shutil.copy2(REPO / "ruff.toml", repo / "ruff.toml")
     (repo / "scripts").mkdir()
