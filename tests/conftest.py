@@ -559,7 +559,7 @@ def _neutralize_kanban_memory_guard(request, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _pin_kanban_pr_state(request, monkeypatch):
-    """Pin the ``active_pr`` guard's live PR lookup to ``"unknown"``.
+    """Pin the ``active_pr`` guard's live PR lookups to ``"unknown"`` (state, head, card markers).
 
     The lookup shells out to ``gh``; a child process is outside the network
     fence, so an unpinned test would query GitHub for its fixture URLs.
@@ -574,6 +574,7 @@ def _pin_kanban_pr_state(request, monkeypatch):
         return
     monkeypatch.setattr(_kps, "resolve_pr_state", lambda _url: "unknown")
     monkeypatch.setattr(_kps, "resolve_pr_head", lambda _url: None)
+    monkeypatch.setattr(_kps, "resolve_pr_card_markers", lambda _url: None)
 
 
 @pytest.fixture(autouse=True)
