@@ -151,7 +151,8 @@ def _notification_event_dedup_key(evt: dict) -> tuple:
 
 # Mirror gateway/kanban_watchers.py TERMINAL_KINDS: claim silent kinds (archived/unblocked) too so the cursor advances
 # past them and they can't wedge a later completed/blocked event behind an unclaimed row.
-_KANBAN_NOTIFY_KINDS = ("completed", "blocked", "gave_up", "crashed", "timed_out", "status", "archived", "unblocked")
+_KANBAN_NOTIFY_KINDS = ("completed", "blocked", "gave_up", "crashed", "timed_out", "status", "archived", "unblocked",
+                        "review_requested", "changes_requested")
 # kanban, /loop + /heartbeat and the bot mailbox share one idle-poll cadence; probing the lease registry on
 # every 0.5s queue timeout cost ~a core at 11 sessions (#108005).
 _KANBAN_POLL_SECONDS = _LOOP_POLL_SECONDS = 5.0
@@ -465,9 +466,31 @@ _KANBAN_EVENT_FORMATTERS = {
 }
 
 
+# Review-lane kinds render through the gateway notifier's own formatters (its wording and review-reason redaction).
+_KANBAN_GATEWAY_FORMATTED_KINDS = ("review_requested", "changes_requested")
+
+
+def _kb_gateway_formatted(sub: dict, task, ev, board_slug: str) -> str | None:
+    from types import SimpleNamespace
+    from agent.i18n import t
+    from gateway.kanban_watchers_notifier import _EVENT_FORMATTERS
+    task_id = sub.get("task_id", "")
+    who = getattr(task, "assignee", None) or ""
+    board_tag = t("gateway.kanban.ping.board_tag", board=board_slug) if board_slug else ""
+    assignee_tag = t("gateway.kanban.ping.assignee_tag", assignee=who) if who else ""
+    n = SimpleNamespace(task=task, task_id=task_id, board_tag=board_tag,
+                        title=(getattr(task, "title", None) or task_id)[:120],
+                        head=t("gateway.kanban.ping.head", board_tag=board_tag, assignee_tag=assignee_tag,
+                               task_id=task_id))
+    # The formatters read only head/title/board_tag/task_id/task, which this namespace supplies.
+    return _EVENT_FORMATTERS[ev.kind](ev, n)[0]  # ty: ignore[invalid-argument-type]
+
+
 def _format_kanban_event_text(sub: dict, task, ev, board_slug: str) -> Optional[str]:
     """Single-line notification text for one kanban event; wording mirrors gateway/kanban_watchers.py (reads the same
     as on Telegram). None for silent kinds."""
+    if getattr(ev, "kind", "") in _KANBAN_GATEWAY_FORMATTED_KINDS:
+        return _kb_gateway_formatted(sub, task, ev, board_slug)
     if (entry := _KANBAN_EVENT_FORMATTERS.get(getattr(ev, "kind", ""))) is None:
         return None
     glyph, fmt = entry
