@@ -175,7 +175,7 @@ def test_every_plugin_list_reader_gives_the_loaders_verdict(
     import hermes_constants
     import hermes_yaml as yaml
     from hermes_cli import plugins as plugins_mod
-    from hermes_cli import plugins_discovery
+    from hermes_cli import plugins_cmd, plugins_discovery
     from hermes_cli.left_core_migration import LEFT_CORE
     from hermes_cli.plugin_catalog import entry_from_mapping
     from hermes_cli.plugin_identity import one_bundled_walk
@@ -194,6 +194,29 @@ def test_every_plugin_list_reader_gives_the_loaders_verdict(
         return real_scan(directory, source, prefix=prefix, depth=depth, skip_names=skip_names)
 
     monkeypatch.setattr(plugins_discovery, "scan_directory", _cached_bundled_scan)
+
+    # ``hermes plugins`` status lists every plugin to learn the discovered keys, walking the bundled tree
+    # first into an empty ``seen``. That walk reads the same files every call; user trees are still walked live.
+    real_scan_level = plugins_cmd._scan_level
+
+    def _cached_bundled_scan_level(base, source, skip_names, prefix, depth, seen):
+        if source == "bundled" and depth == 0 and prefix == "" and base == bundled_root and not seen:
+            key = ("listing", base, frozenset(skip_names or ()))
+            cached = _bundled_manifest_cache.get(key)
+            if cached is None:
+                cached = {}
+                real_scan_level(base, source, skip_names, prefix, depth, cached)
+                _bundled_manifest_cache[key] = cached
+            seen.update(cached)
+            return
+        real_scan_level(base, source, skip_names, prefix, depth, seen)
+
+    monkeypatch.setattr(plugins_cmd, "_scan_level", _cached_bundled_scan_level)
+    # Entry points come from the installed distributions, which no case changes.
+    if "entrypoints" not in _bundled_manifest_cache:
+        _bundled_manifest_cache["entrypoints"] = plugins_mod.discover_entrypoint_manifests()
+    entrypoints = _bundled_manifest_cache["entrypoints"]
+    monkeypatch.setattr(plugins_mod, "discover_entrypoint_manifests", lambda: list(entrypoints))
 
     row = next((f for f in LEFT_CORE if f.plugin == plugin), None)
     entry = entry_from_mapping({"name": plugin, "repo": "https://github.com/NousResearch/hermes-official-plugins",
