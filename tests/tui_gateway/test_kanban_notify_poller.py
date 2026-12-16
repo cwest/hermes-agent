@@ -140,6 +140,34 @@ class TestCollectKanbanNotifications:
         assert len(rows) == 1
         assert rows[0]["last_event_id"] > pre_cursor
 
+    def test_review_lane_moves_are_delivered(self):
+        """``review_requested`` and ``changes_requested`` reach a ``tui`` session.
+
+        The gateway notifier wakes on both; a sidecar session that filed the card
+        must also hear the move to review and the bounce back to rework.
+        """
+        tid = _create_subscribed_task()
+        conn = kbc.connect()
+        try:
+            with kb.write_txn(conn):
+                kb._append_event(conn, tid, "review_requested",
+                                 {"summary": "PR opened for review", "implementer": "worker"})
+                kb._append_event(conn, tid, "changes_requested",
+                                 {"reason": "add the missing test", "reviewer": "checker",
+                                  "implementer": "worker"})
+        finally:
+            conn.close()
+
+        texts = _collect_kanban_notifications(_session())
+
+        assert len(texts) == 2, texts
+        assert all(tid in t for t in texts)
+        assert "review" in texts[0] and "PR opened for review" in texts[0]
+        assert "changes" in texts[1] and "add the missing test" in texts[1]
+        # Claimed once: the retained subscription does not replay them.
+        assert _collect_kanban_notifications(_session()) == []
+        assert len(_sub_rows(tid)) == 1
+
     def test_non_tui_subscription_does_not_open_board_writable(self):
         tid = _create_subscribed_task(platform="telegram", chat_id="chat-1")
         # New subs start caught up at creation time (issue #29905); record the
@@ -243,6 +271,22 @@ class TestFormatKanbanEventText:
             ev = SimpleNamespace(kind=kind, payload={})
             assert _format_kanban_event_text(self.SUB, self.TASK, ev, "main") is None
 
+
+    def test_review_lane_kinds_match_gateway_ping_wording(self):
+        """Same text as the gateway notifier's ping for the same event."""
+        from gateway.kanban_watchers_notifier import _EVENT_FORMATTERS
+
+        for kind, payload in (
+            ("review_requested", {"summary": "ready to look at"}),
+            ("review_requested", {}),
+            ("changes_requested", {"reason": "fix it", "reviewer": "r1", "implementer": "w1"}),
+            ("changes_requested", {}),
+        ):
+            ev = SimpleNamespace(kind=kind, payload=payload)
+            n = SimpleNamespace(head="[main] @worker Kanban t_abc123", title="build the thing",
+                                board_tag="[main] ", task_id="t_abc123", task=self.TASK)
+            expected = _EVENT_FORMATTERS[kind](ev, n)[0]
+            assert _format_kanban_event_text(self.SUB, self.TASK, ev, "main") == expected
 
     def test_timed_out_with_bad_payload_does_not_raise(self):
         ev = SimpleNamespace(kind="timed_out", payload={"limit_seconds": "not-a-number"})
