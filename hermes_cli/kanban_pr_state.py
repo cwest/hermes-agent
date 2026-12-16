@@ -22,6 +22,8 @@ INACTIVE_PR_STATES = frozenset({"closed", "merged", "not_found"})
 
 _GH_TIMEOUT_SECONDS = 20
 _SHA_RE = re.compile(r"[0-9a-f]{7,64}")
+# The PR-body marker a worker's PR carries to name the card that opened it.
+_CARD_MARKER_RE = re.compile(r"<!--\s*card:(t_[A-Za-z0-9]+)\s*-->")
 
 
 def resolve_pr_state(pr_url: str) -> str:
@@ -42,6 +44,27 @@ def resolve_pr_state(pr_url: str) -> str:
         return "unknown"
     state = state.strip().lower() if isinstance(state, str) else ""
     return state if state in ("open", "closed", "merged") else "unknown"
+
+
+def resolve_pr_card_markers(pr_url: str) -> Optional[frozenset[str]]:
+    """Card ids named by ``<!-- card:t_... -->`` markers in the PR body (empty when it carries
+    none), or None when ``gh`` cannot say. Tells the guard a link to another card's PR apart
+    from the card's own."""
+    try:
+        result = subprocess.run(
+            ["gh", "pr", "view", pr_url, "--json", "body"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=_GH_TIMEOUT_SECONDS, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        body = json.loads(result.stdout or "{}").get("body")
+    except (ValueError, AttributeError):
+        return None
+    return frozenset(_CARD_MARKER_RE.findall(body)) if isinstance(body, str) else None
 
 
 def resolve_pr_head(pr_url: str) -> Optional[str]:
