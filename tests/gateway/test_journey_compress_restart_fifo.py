@@ -13,6 +13,7 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import signal
 import sqlite3
 import threading
@@ -206,10 +207,18 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
         order = [r['text'] for r in peer.requests if r['model'] == 'original' and any(n in r['text'] for n in FOLLOWERS)]
         assert order == [BATCH], order
         assert executed(compacting['text'][:12]) == before['compacting_requests'], 'compacted turn replayed'
+        # Which PRESSURE turn trips the threshold moves with the system prompt's length (date, kernel,
+        # tmp path), and so does the split. The summarizer's input is the ground truth for what was
+        # compacted; the system message is excluded because it previews the kept tail.
+        summarized = {marker for r in peer.requests if r['model'] == 'summary'
+                      for m in json.loads(r['wire']) if m['role'] != 'system'
+                      for marker in re.findall(r'(?:ACK_)?PRESSURE_\d+', str(m.get('content', '')))}
+        assert summarized, 'summarizer saw no PRESSURE turn'
         wire = next(r['wire'] for r in peer.requests if r['text'] == BATCH)
         # protect_first_n keeps PRESSURE_0 verbatim; the compacted middle is only inside the summary.
         turns = [str(m.get('content', '')) for m in json.loads(wire)]
-        assert 'SUMMARY_RETAINED_FACTS' in wire and not any(t.startswith('PRESSURE_1 ') for t in turns), turns
+        leaked = sorted(mk for mk in summarized if any(t.startswith(mk + ' ') for t in turns))
+        assert 'SUMMARY_RETAINED_FACTS' in wire and not leaked, leaked
         settled = admissions()
         assert {r['target_session_id'] for r in settled} == {sid}
         # Each follower keeps its own receipt row (checked above: a retry returns the same admission),
