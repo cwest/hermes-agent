@@ -6,7 +6,10 @@ card was ever assigned to or that worked one of its runs. Any other author's lin
 worker citing its PR, a triager filing "address the review on PR X", a ``webhook:*`` head-push
 echo of the card's own PR after a review bounce) is a cross-reference, not evidence of an
 interrupted implementer, and spawning the assignee cannot duplicate a PR off it. Without that
-filter a ready card sat held behind such a comment until the PR happened to close.
+filter a ready card sat held behind such a comment until the PR happened to close. An owner of two
+cards links one card's PR on the other to coordinate, so authorship alone is not enough: a PR whose
+body ``<!-- card:<id> -->`` markers name only other cards, and that none of this card's runs
+recorded, is that other card's PR and does not hold this one.
 
 A handoff after the newest PR comment (operator reassign, reviewer ``changes_requested``,
 review reopen, or a human release of a parked card: unblock, promote out of ``blocked``,
@@ -65,6 +68,10 @@ def _held_by(conn: sqlite3.Connection, task_id: str, now: int) -> Optional[tuple
     if pr_comments:
         owners = _card_owners(conn, task_id)
         pr_comments = [c for c in pr_comments if _profile_key(_kb._lossy_text(c[1])) in owners]
+    if pr_comments:
+        foreign = _foreign_prs(conn, task_id, {url for _, _, urls in pr_comments for url in urls})
+        pr_comments = [(t, author, [u for u in urls if u not in foreign]) for t, author, urls in pr_comments]
+        pr_comments = [c for c in pr_comments if c[2]]
     if not pr_comments:
         return None
     newest = max(t for t, _, _ in pr_comments)
@@ -89,6 +96,26 @@ def _card_owners(conn: sqlite3.Connection, task_id: str) -> set[str]:
         payload = _kb._json_dict(row[0])
         names += [payload.get("assignee"), payload.get("from")]
     return {key for key in map(_profile_key, names) if key}
+
+
+def _foreign_prs(conn: sqlite3.Connection, task_id: str, urls: set[str]) -> set[str]:
+    """URLs among ``urls`` that are another card's PR: the body's card markers name only other
+    cards, and none of this card's runs recorded the URL. An owner of two cards links one card's PR
+    on the other to coordinate, so authorship alone cannot tell the two apart. A PR with no marker,
+    or a body ``gh`` cannot read, is not foreign (duplicate-PR risk: fail closed)."""
+    from hermes_cli import kanban_pr_state as _kps
+
+    recorded = {url.lower() for row in conn.execute(
+        "SELECT summary, metadata FROM task_runs WHERE task_id = ?", (task_id,),
+    ) for col in row for url in _PR_URL_RE.findall(_kb._lossy_text(col) or "")}
+    foreign = set()
+    for url in urls:
+        if url.lower() in recorded:
+            continue
+        markers = _kps.resolve_pr_card_markers(url)
+        if markers and task_id not in markers:
+            foreign.add(url)
+    return foreign
 
 
 def _profile_key(name: object) -> Optional[str]:
