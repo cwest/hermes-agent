@@ -315,13 +315,19 @@ class GatewayKanbanWatchersMixin:
                     bad_ticks = bad_ticks + 1 if ready_pending and not any_spawned else 0
                 now = int(time.time())
                 if bad_ticks >= _HEALTH_WINDOW and now - last_warn_at >= 300:
-                    held = _kbd.describe_suppression(res for _slug, res in (results or []))
+                    last = [res for _slug, res in (results or [])]
+                    held = _kbd.describe_suppression(last)
+                    # A busy shared dir root is intended serialization, not a broken profile.
+                    hint = (
+                        "Waiting on a busy workspace: another card is running in place on that root."
+                        if _kbd.held_only_by_busy_workspace(last) else
+                        "Check profile health (venv, PATH, credentials) and "
+                        "`hermes kanban list --status ready`."
+                    )
                     logger.warning(
                         "kanban dispatcher stuck: ready queue non-empty for "
-                        "%d consecutive ticks but 0 workers spawned.%s Check "
-                        "profile health (venv, PATH, credentials) and "
-                        "`hermes kanban list --status ready`.",
-                        bad_ticks, f" Last tick held back: {held}." if held else "",
+                        "%d consecutive ticks but 0 workers spawned.%s %s",
+                        bad_ticks, f" Last tick held back: {held}." if held else "", hint,
                     )
                     last_warn_at = now
             except asyncio.CancelledError:
