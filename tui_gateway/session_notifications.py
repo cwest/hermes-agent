@@ -464,7 +464,7 @@ _KANBAN_EVENT_FORMATTERS = {
 _KANBAN_GATEWAY_FORMATTED_KINDS = ("review_requested", "changes_requested")
 
 
-def _kb_gateway_formatted(sub: dict, task, ev, board_slug: str) -> Optional[str]:
+def _kb_gateway_formatted(sub: dict, task, ev, board_slug: str) -> str | None:
     from types import SimpleNamespace
     from agent.i18n import t
     from gateway.kanban_watchers_notifier import _EVENT_FORMATTERS
@@ -476,7 +476,8 @@ def _kb_gateway_formatted(sub: dict, task, ev, board_slug: str) -> Optional[str]
                         title=(getattr(task, "title", None) or task_id)[:120],
                         head=t("gateway.kanban.ping.head", board_tag=board_tag, assignee_tag=assignee_tag,
                                task_id=task_id))
-    return _EVENT_FORMATTERS[ev.kind](ev, n)[0]
+    # The formatters read only head/title/board_tag/task_id/task, which this namespace supplies.
+    return _EVENT_FORMATTERS[ev.kind](ev, n)[0]  # ty: ignore[invalid-argument-type]
 
 
 def _format_kanban_event_text(sub: dict, task, ev, board_slug: str) -> Optional[str]:
