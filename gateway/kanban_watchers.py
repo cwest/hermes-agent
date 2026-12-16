@@ -287,6 +287,7 @@ class GatewayKanbanWatchersMixin:
                 # Reap zombies before per-board work so a board DB failure
                 # cannot block cleanup of unrelated workers.
                 from hermes_cli import kanban_db_dispatch as _kbd
+                from hermes_cli import kanban_db_dispatch_suppression as _kbs
                 pids = await _to_thread_process_service(_kbd.reap_worker_zombies)
                 if pids:
                     logger.info("kanban dispatcher: reaped %d zombie worker(s), pids=%s", len(pids), pids)
@@ -316,11 +317,11 @@ class GatewayKanbanWatchersMixin:
                 now = int(time.time())
                 if bad_ticks >= _HEALTH_WINDOW and now - last_warn_at >= 300:
                     last = [res for _slug, res in (results or [])]
-                    held = _kbd.describe_suppression(last)
+                    held = _kbs.describe_suppression(last)
                     # A busy shared dir root is intended serialization, not a broken profile.
                     hint = (
                         "Waiting on a busy workspace: another card is running in place on that root."
-                        if _kbd.held_only_by_busy_workspace(last) else
+                        if _kbs.held_only_by_busy_workspace(last) else
                         "Check profile health (venv, PATH, credentials) and "
                         "`hermes kanban list --status ready`."
                     )

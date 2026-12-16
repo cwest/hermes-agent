@@ -15,11 +15,12 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli import kanban_db_dispatch_suppression as kbs
 
 
 def test_workspace_busy_alone_names_the_count_and_root():
     res = kbd.DispatchResult(skipped_workspace_busy=[("t_code", "/srv/shared")])
-    held = kbd.describe_suppression([res])
+    held = kbs.describe_suppression([res])
     assert "workspace_busy=1" in held
     assert "/srv/shared" in held
 
@@ -27,7 +28,7 @@ def test_workspace_busy_alone_names_the_count_and_root():
 def test_workspace_busy_roots_are_deduplicated_and_capped_at_three():
     a = kbd.DispatchResult(skipped_workspace_busy=[("t1", "/r/a"), ("t2", "/r/a"), ("t3", "/r/b")])
     b = kbd.DispatchResult(skipped_workspace_busy=[("t4", "/r/c"), ("t5", "/r/d"), ("t6", "/r/e")])
-    held = kbd.describe_suppression([a, None, b])
+    held = kbs.describe_suppression([a, None, b])
     assert "workspace_busy=6" in held
     assert held.count("/r/a") == 1
     shown = [r for r in ("/r/a", "/r/b", "/r/c", "/r/d", "/r/e") if r in held]
@@ -41,7 +42,7 @@ def test_workspace_busy_joins_the_other_hold_reasons():
         skipped_workspace_busy=[("t_code", "/srv/shared")],
         memory_pressure="elevated",
     )
-    held = kbd.describe_suppression([res])
+    held = kbs.describe_suppression([res])
     assert "active_pr=1" in held
     assert "workspace_busy=1" in held
     assert "memory_pressure=elevated" in held
@@ -59,7 +60,7 @@ def test_workspace_busy_joins_the_other_hold_reasons():
     ],
 )
 def test_existing_hold_reasons_render_unchanged(res, expected):
-    assert kbd.describe_suppression([res]) == expected
+    assert kbs.describe_suppression([res]) == expected
 
 
 @pytest.mark.parametrize(
@@ -72,10 +73,12 @@ def test_existing_hold_reasons_render_unchanged(res, expected):
         ([kbd.DispatchResult(skipped_workspace_busy=[("t", "/r")], auto_blocked=["u"])], False),
         ([kbd.DispatchResult(skipped_workspace_busy=[("t", "/r")]), kbd.DispatchResult(rate_limited=["u"])], False),
         ([kbd.DispatchResult(skipped_workspace_busy=[("t", "/r")], memory_pressure="critical")], False),
+        # An unassigned ready card needs routing by the operator; the busy root is not the whole story.
+        ([kbd.DispatchResult(skipped_workspace_busy=[("t", "/r")], skipped_unassigned=["u"])], False),
     ],
 )
 def test_held_only_by_busy_workspace(results, expected):
-    assert kbd.held_only_by_busy_workspace(results) is expected
+    assert kbs.held_only_by_busy_workspace(results) is expected
 
 
 def _run_gateway_watcher(monkeypatch, caplog, res):

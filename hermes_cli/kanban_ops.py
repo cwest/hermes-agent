@@ -15,6 +15,7 @@ from pathlib import Path
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli import kanban_db_dispatch_suppression as kbs
 from hermes_cli import kanban_db_workspace as kbw
 from hermes_cli.kanban_output import _err, _fmt_ts, _print_json
 
@@ -231,12 +232,12 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
         if health_state["bad_ticks"] >= HEALTH_WINDOW:
             now = int(time.time())
             if now - health_state["last_warn_at"] >= 300:
-                held = kbd.describe_suppression([res])
+                held = kbs.describe_suppression([res])
                 held = f" Last tick held back: {held}." if held else ""
                 # A busy shared dir root is intended serialization, not a broken profile.
                 hint = (
                     "Waiting on a busy workspace: another card is running in place on that root."
-                    if kbd.held_only_by_busy_workspace([res]) else
+                    if kbs.held_only_by_busy_workspace([res]) else
                     "Check profile health (venv, PATH, credentials) and `hermes kanban list "
                     "--status ready` / `hermes kanban list --status blocked` for recent "
                     "spawn_failed tasks."
