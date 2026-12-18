@@ -971,11 +971,19 @@ def _cmd_edit(args: argparse.Namespace) -> int:
 
 
 def _commented(conn, reason: Optional[str], author, prefix: str, op):
-    """Wrap a per-task ``op`` so a ``reason`` is first recorded as a ``PREFIX: reason`` comment."""
+    """Wrap a per-task ``op`` so a ``reason`` is recorded as a ``PREFIX: reason`` comment.
+
+    The comment is written only after ``op`` succeeds: a refused transition must
+    not leave an audit line claiming a park/deadline the board never recorded.
+    It cannot share ``op``'s transaction — the transition helpers open their own
+    non-nested ``write_txn`` and fire hooks after commit.
+    """
     def run(tid):
+        if not op(tid):
+            return False
         if reason:
             kb.add_comment(conn, tid, author, f"{prefix}: {reason}")
-        return op(tid)
+        return True
     return run
 
 
