@@ -150,6 +150,14 @@ def _other_board_uses_path(db_file: Path, task_id: str, key: str) -> bool:
     uri = db_file.as_uri() + "?mode=ro"
     other = sqlite3.connect(uri, uri=True, timeout=1.0)
     try:
+        # A 0-byte or table-less file (left by a sqlite3 open of a missing path)
+        # holds no task, so it cannot share the workspace. A corrupt file still
+        # raises and the caller fails closed.
+        has_tasks = other.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'"
+        ).fetchone()
+        if has_tasks is None:
+            return False
         other.row_factory = sqlite3.Row
         return _conn_uses_path(other, task_id, key, exclude_task_id=False)
     finally:

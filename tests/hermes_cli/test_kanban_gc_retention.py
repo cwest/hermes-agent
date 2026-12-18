@@ -176,6 +176,62 @@ def test_cmd_gc_keeps_a_scratch_dir_a_live_task_still_uses(board):
         assert _deferred_reasons(conn, archived) == ["shared"]
 
 
+@pytest.mark.parametrize("stub", [b"", "tableless"])
+def test_cleanup_workspace_ignores_a_stub_board_db(board, stub):
+    """A 0-byte or table-less ``boards/<slug>/kanban.db`` holds no task, so it can't share the dir.
+
+    A sqlite3 open of a missing path leaves such a stub (``boards/default/kanban.db`` from a
+    probe that guessed the default board's location). Reading it as an unreadable board
+    deferred every finished card's workspace cleanup with "no such table: tasks".
+    """
+    import sqlite3
+
+    from hermes_cli import kanban_db_workspace as kbw
+
+    stub_db = kb.boards_root() / "default" / "kanban.db"
+    stub_db.parent.mkdir(parents=True)
+    if stub == "tableless":
+        sqlite3.connect(stub_db).execute("CREATE TABLE unrelated(x)").connection.close()
+    else:
+        stub_db.write_bytes(stub)
+    scratch = kb.workspaces_root() / "finished-scratch"
+    scratch.mkdir(parents=True)
+    with kbc.connect_closing() as conn:
+        archived = kb.create_task(conn, title="archived")
+        with kb.write_txn(conn):
+            conn.execute(
+                "UPDATE tasks SET status='archived', workspace_kind='scratch', "
+                "workspace_path=? WHERE id=?",
+                (str(scratch), archived),
+            )
+        assert kbw._workspace_in_use_by_other(conn, archived, scratch) is None
+        kbw._cleanup_workspace(conn, archived)
+        assert _deferred_reasons(conn, archived) == []
+    assert not scratch.exists()
+
+
+def test_cleanup_workspace_still_fails_closed_on_a_corrupt_board_db(board):
+    """A board file that isn't a database at all is unreadable, not empty: keep the dir."""
+    from hermes_cli import kanban_db_workspace as kbw
+
+    corrupt = kb.boards_root() / "ops" / "kanban.db"
+    corrupt.parent.mkdir(parents=True)
+    corrupt.write_bytes(b"not a sqlite database, just bytes" * 64)
+    scratch = kb.workspaces_root() / "kept-scratch"
+    scratch.mkdir(parents=True)
+    with kbc.connect_closing() as conn:
+        archived = kb.create_task(conn, title="archived")
+        with kb.write_txn(conn):
+            conn.execute(
+                "UPDATE tasks SET status='archived', workspace_kind='scratch', "
+                "workspace_path=? WHERE id=?",
+                (str(scratch), archived),
+            )
+        kbw._cleanup_workspace(conn, archived)
+        assert _deferred_reasons(conn, archived) == ["unknown"]
+    assert scratch.exists()
+
+
 def test_cleanup_workspace_keeps_scratch_when_other_boards_cannot_be_listed(board, monkeypatch):
     """A named board's live task uses the dir; if boards cannot be listed, refuse the delete."""
     from hermes_cli import kanban_db_workspace as kbw
