@@ -77,3 +77,11 @@ def test_monitor_controls_stop_processes_and_never_steer_them():
         assert any(r['id'] == slow_id and r['status'] == 'killed' for r in dock.processes)
     finally:
         process_registry.kill_process(slow_id)
+
+
+def test_an_uncollected_exit_reads_as_lost_not_done():
+    """No exit status survived a restart: the dock must not call that a clean finish."""
+    from hermes_cli.cli_process_dock import process_status
+
+    entry = {"status": "exited", "exit_code": None, "completion_reason": "uncollected"}
+    assert process_status(entry) == "lost"

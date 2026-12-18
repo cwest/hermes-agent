@@ -35,8 +35,10 @@ from gateway.systemd_scope import (
 from agent.completion_notices.rendering import (
     format_process_notification, heartbeat_output_tail, is_child_process_notification, should_surface_notification)
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
+from terminal_backends.process_registry_detached import ProcessDetachedMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
-from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
+from terminal_backends.process_registry_output_log import (
+    ProcessOutputLogMixin, open_output_log, record_exit_command, spawn_output_log, worker_output_log)
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
 from terminal_backends.process_registry_results import load_completed_results, output_tail, save_completed_result
@@ -264,8 +266,8 @@ _WSL_CHAIN_NOTE = (
 )
 
 
-class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOutputLogMixin, ProcessOwnershipMixin, ProcessEnvScopeMixin,
-                      ProcessLingerMixin):
+class ProcessRegistry(ProcessDetachedMixin, ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOutputLogMixin,
+                      ProcessOwnershipMixin, ProcessEnvScopeMixin, ProcessLingerMixin):
     """In-memory registry of running and finished background processes.
     Thread-safe: accessed from executor threads (terminal_tool, process handlers),
     the gateway asyncio loop (watchers, reset checks) and the cleanup thread."""
@@ -304,6 +306,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         # gateway/tui watchers deliberately ignore this set.
         # See #8228.
         self._poll_observed: set = set()
+        # Recovered notify_on_complete sessions whose PID ended unobserved: id -> (monotonic, session).
+        self._uncollected: dict[str, tuple[float, ProcessSession]] = {}
         # Global watch-match circuit breaker across all sessions.
         self._global_watch_lock = threading.Lock()
         self._global_watch_window_start = self._global_watch_tripped_until = 0.0
@@ -592,68 +596,6 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             return "running"
         return "reused"
 
-    def _refresh_detached_session(self, session: Optional[ProcessSession]) -> Optional[ProcessSession]:
-        """Re-attach, close, or prune a recovered host-PID session.
-
-        A completion is not queued here: recovery has no waitable handle, so it
-        never collected an exit status.
-        """
-        if session is None or session.exited or not session.detached or session.pid_scope != "host" or session.output_log:
-            return session  # a log-backed adoption's reader collects the recorded exit itself
-        fate = self._detached_host_fate(session.pid, session.host_start_time)
-        if fate == "running":
-            return session
-        if fate == "gone":
-            return self._prune_uncollected_detached(session)
-        self._close_reused_detached(session)
-        return session
-
-    def _close_reused_detached(self, session: ProcessSession) -> None:
-        """Close an entry whose PID was recycled onto another process.
-
-        The stranger is not signalled, and no completion is queued: we never
-        collected an exit status for the process we spawned.
-        """
-        with session._lock:
-            if session.exited:
-                return
-            session._append_locked("", final=True)
-            session.exited = True
-        with self._lock:
-            if session.id in self._running:
-                session.exited_at = time.time()
-                self._running.pop(session.id, None)
-            self._finished[session.id] = session
-        self._write_checkpoint()
-        session._completion_event.set()
-
-    def _prune_uncollected_detached(self, session: ProcessSession) -> Optional[ProcessSession]:
-        """Drop a recovered entry whose PID is gone, without inventing an exit.
-
-        An owned systemd scope stays reachable so kill can still reap it. A
-        scope-less entry is removed: poll/list must not report a collected exit.
-        """
-        with session._lock:
-            session._append_locked("", final=True)
-            session.exited = True
-        with self._lock:
-            self._running.pop(session.id, None)
-            if session.systemd_unit:
-                self._finished[session.id] = session
-            else:
-                self._finished.pop(session.id, None)
-        self._write_checkpoint()
-        session._completion_event.set()
-        return session if session.systemd_unit else None
-
-    def _uncollected_gone(self, session: Optional[ProcessSession]) -> bool:
-        """True when a detached entry was closed without a collected exit status
-        and the PID is no longer alive. List/poll must not report that as exited."""
-        return bool(
-            session is not None and session.exited and session.exit_code is None
-            and session.detached and session.pid_scope == "host"
-            and not self._is_host_pid_alive(session.pid))
-
     @staticmethod
     def _config_value(section: str, key: str):
         """``config.yaml`` value for ``section.key``, else the DEFAULT_CONFIG value.
@@ -774,10 +716,13 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
     def spawn_local(
         self, command: str, cwd: str | None = None, task_id: str = "", session_key: str = "",
         env_vars: dict | None = None, use_pty: bool = False, owner_task_id: str = "",
-        persist_on_release: bool = False, restore_login_path: bool = False) -> ProcessSession:
+        persist_on_release: bool = False, restore_login_path: bool = False,
+        log_output: bool = False) -> ProcessSession:
         """Spawn a background process locally (TERMINAL_ENV=local; other backends: spawn_via_env()).
         ``use_pty`` asks ptyprocess/pywinpty for a pseudo-terminal; on failure: pipe + ``pty_fallback``.
-        ``persist_on_release``: no agent kill sweeps (#41225); ``restore_login_path``: re-add reset PATH dirs (#56634)."""
+        ``persist_on_release``: no agent kill sweeps (#41225); ``restore_login_path``: re-add reset PATH dirs (#56634).
+        ``log_output``: a completion is promised, so on a host whose jobs outlive it (a gateway) write to a
+        log and record the exit; the host that re-adopts the job after a restart reports the real result."""
         # Bash runs ``A && B &`` as a subshell holding our stdout pipe open while a server B lives;
         # the rewriter makes it ``A && { B & }`` (#68915). Lazy: terminal_tool imports this module.
         from terminal_backends.sudo import _rewrite_compound_background as _rewrite_bg
@@ -788,6 +733,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         pty_scope_attempted = False
         # A worker's pipe or PTY dies with the worker (the child's next write is SIGPIPE): write to a log.
         log = worker_output_log(session.id)
+        if log is None and log_output and not use_pty and self._jobs_outlive_host:
+            log = spawn_output_log(session.id)
         if use_pty and log is None:
             try:
                 return self._spawn_local_pty(session, safe_command, env_vars)
@@ -2073,6 +2020,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             del self._finished[sid]
         # Belt-and-suspenders against module-lifetime growth: forget consumed /
         # poll-observed marks for any session no longer tracked at all.
+        self._prune_uncollected_records()
         tracked = self._running.keys() | self._finished.keys()
         self._completion_consumed &= tracked
         self._poll_observed &= tracked

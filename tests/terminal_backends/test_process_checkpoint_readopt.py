@@ -143,6 +143,33 @@ class TestCheckpointReadopt:
         assert all(row["session_id"] != session.id for row in listed)
         assert polled["status"] == "not_found"
         assert _completions(registry) == []
+        # Its watcher still owes the agent a notice: the loss is held for it, exit unknown.
+        lost = registry.uncollected_exit(session.id)
+        assert lost is session and lost.exit_code is None and lost.completion_reason == "uncollected"
+
+    def test_gone_pid_without_notify_holds_no_loss_record(self, registry):
+        session = ProcessSession(
+            id="proc_gone_silent", command="already-dead", task_id="t1", started_at=time.time(),
+            pid=2**31 - 1, pid_scope="host", detached=True, host_start_time=1,
+        )
+        registry._running[session.id] = session
+
+        assert registry.get(session.id) is None
+        assert registry.uncollected_exit(session.id) is None
+
+    def test_reused_pid_close_is_labelled_uncollected(self, registry):
+        proc = _sleep_proc()
+        try:
+            real = ProcessRegistry._safe_host_start_time(proc.pid)
+            assert real is not None
+            session = _detach(registry, proc, sid="proc_reused_label", start=real + 1)
+
+            registry.poll(session.id)
+
+            assert session.exit_code is None and session.completion_reason == "uncollected"
+        finally:
+            proc.kill()
+            proc.wait()
 
     def test_recover_reattaches_live_pid_when_start_probe_fails(
         self, registry, tmp_path, monkeypatch
