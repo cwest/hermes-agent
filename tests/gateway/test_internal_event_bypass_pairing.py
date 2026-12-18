@@ -38,6 +38,9 @@ class _FakeRegistry:
     def is_completion_consumed(self, session_id):
         return session_id in self._completion_consumed
 
+    def uncollected_exit(self, session_id):
+        return None
+
 
 # ---------------------------------------------------------------------------
 # Tests

@@ -89,3 +89,11 @@ def test_silent_long_running_process_reads_running_not_starting():
 
     assert process_activity(row(1)) == f"1s · {t('cli.dock.starting')}"
     assert process_activity(row(57830)) == f"57830s · {t('cli.dock.running')}"
+
+
+def test_an_uncollected_exit_reads_as_lost_not_done():
+    """No exit status survived a restart: the dock must not call that a clean finish."""
+    from hermes_cli.cli_process_dock import process_status
+
+    entry = {"status": "exited", "exit_code": None, "completion_reason": "uncollected"}
+    assert process_status(entry) == "lost"

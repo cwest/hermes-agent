@@ -1,4 +1,4 @@
-"""File-backed output for background processes a registered worker starts.
+"""File-backed output for background processes whose spawner may be gone when they end.
 
 A managed worker is a per-turn interpreter. A stdout pipe whose read end that worker's reader
 thread owns closes when the worker exits, so the child's next write raises SIGPIPE
@@ -6,6 +6,8 @@ thread owns closes when the worker exits, so the child's next write raises SIGPI
 profile-scoped log instead and its shell records the exit status beside it (the contract the
 env-backend wrapper already uses), so whichever interpreter adopts the checkpoint entry next
 (the session's next worker, the owner at startup) tails the same file and collects the exit.
+A gateway's notify_on_complete job gets the same log: the gateway re-adopts its jobs after a
+restart, and a pipe would leave the next one unable to say how the job ended.
 """
 import codecs
 from contextlib import suppress
@@ -17,6 +19,7 @@ from typing import Optional
 from hermes_dir_acl import make_user_dir
 
 from hermes_constants import get_hermes_home
+from terminal_backends.process_registry_results import RESULT_RETENTION_SECONDS
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
@@ -34,9 +37,13 @@ def worker_output_log(session_id: str) -> Optional[Path]:
     from agent.runtime_session_store import is_worker_process
     if not is_worker_process():
         return None
+    return spawn_output_log(session_id)
+
+
+def spawn_output_log(session_id: str) -> Path:
+    """A fresh log path in this profile's output directory; retires logs whose exit is past retention."""
     directory = output_dir()
     make_user_dir(directory, mode=0o700, parents=True, exist_ok=True)
-    from terminal_backends.process_registry_results import RESULT_RETENTION_SECONDS
     # Only a recorded exit retires a log: a quiet process can run longer than the retention.
     cutoff = time.time() - RESULT_RETENTION_SECONDS
     for exited in directory.glob("proc_*.exit"):
