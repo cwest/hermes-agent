@@ -98,6 +98,65 @@ def test_cards_on_different_roots_run_in_parallel(kanban_home, tmp_path):
         assert res.skipped_workspace_busy == []
 
 
+def _review_card(conn, root: Path, title: str, priority: int) -> str:
+    tid = kb.create_task(
+        conn, title=title, assignee="worker", workspace_kind="dir",
+        workspace_path=str(root), priority=priority,
+    )
+    assert kb.request_review(conn, tid, reviewer="reviewer")
+    return tid
+
+
+@pytest.mark.parametrize(("review_priority", "ready_priority"), [(40, 25), (25, 25)])
+def test_a_review_card_takes_a_contended_root_unless_outranked(
+    kanban_home, tmp_path, review_priority, ready_priority,
+):
+    root = tmp_path / "shared"
+    with kbc.connect() as conn:
+        review = _review_card(conn, root, "finish", review_priority)
+        ready = kb.create_task(
+            conn, title="start", assignee="worker", workspace_kind="dir",
+            workspace_path=str(root), priority=ready_priority,
+        )
+
+        spawns, res = _tick(conn)
+
+        assert spawns == [review]
+        assert [tid for tid, _root in res.skipped_workspace_busy] == [ready]
+        task = kb.get_task(conn, ready)
+        assert task is not None and task.status == "ready"
+
+
+def test_a_higher_priority_ready_card_still_wins_the_root(kanban_home, tmp_path):
+    root = tmp_path / "shared"
+    with kbc.connect() as conn:
+        review = _review_card(conn, root, "finish", 25)
+        ready = kb.create_task(
+            conn, title="start", assignee="worker", workspace_kind="dir",
+            workspace_path=str(root), priority=40,
+        )
+
+        spawns, res = _tick(conn)
+
+        assert spawns == [ready]
+        assert [tid for tid, _root in res.skipped_workspace_busy] == [review]
+
+
+def test_an_unspawnable_review_card_does_not_hold_the_root(kanban_home, tmp_path, monkeypatch):
+    root = tmp_path / "shared"
+    with kbc.connect() as conn:
+        _review_card(conn, root, "finish", 40)
+        ready = kb.create_task(
+            conn, title="start", assignee="worker", workspace_kind="dir",
+            workspace_path=str(root), priority=25,
+        )
+        monkeypatch.setattr(kbd, "_profile_exists_fn", lambda: (lambda name: name != "reviewer"))
+
+        spawns, _res = _tick(conn)
+
+        assert spawns == [ready]
+
+
 def test_scratch_cards_are_never_serialized(kanban_home):
     with kbc.connect() as conn:
         a = kb.create_task(conn, title="a", assignee="worker")
