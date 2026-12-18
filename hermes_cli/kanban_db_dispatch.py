@@ -1781,7 +1781,7 @@ def _dispatch_lane_task(
             result.skipped_per_profile_capped.append((task_id, assignee, current))
             return False
     # Two dir cards on one root would edit the same files in place (kanban_db_inplace).
-    if occupied_roots.defer_if_busy(conn, task_id, result.skipped_workspace_busy):
+    if occupied_roots.defer_if_busy(conn, task_id, result.skipped_workspace_busy, lane=lane):
         return False
     guard_reason = check_respawn_guard(conn, task_id, lane=lane)
     if guard_reason is not None:
@@ -1958,25 +1958,22 @@ def _lane_rows(conn: sqlite3.Connection, status: str) -> list[sqlite3.Row]:
     ).fetchall()
 
 
-def _any_spawnable_review(
+def _spawnable_review_ids(
     conn: sqlite3.Connection,
     review_rows: list[sqlite3.Row],
     *,
     per_profile_cap: Optional[int] = None,
     per_profile_running: Optional[dict[str, int]] = None,
-) -> bool:
-    """Mirror review dispatch gates before reserving ready-lane capacity.
+) -> list[str]:
+    """Ids of review rows that pass the review dispatch gates this tick, in lane order.
 
-    Unimportable profiles fail open only when no allowlist is set. A
-    review row that :func:`_dispatch_lane_task` would refuse this tick — its
-    assignee already at the per-profile cap, or respawn-guarded — cannot
-    consume the reservation, so it must not withhold capacity from an
-    otherwise ready task (one such row would pin ``ready_budget`` to 0).
+    Unimportable profiles fail open only when no allowlist is set. A row
+    :func:`_dispatch_lane_task` would refuse this tick (per-profile cap, respawn
+    guard) must neither hold back ready-lane budget nor stake an in-place root.
     """
-    if not review_rows:
-        return False
-    profile_exists = _profile_exists_fn()
+    profile_exists = _profile_exists_fn() if review_rows else None
     running = per_profile_running or {}
+    spawnable: list[str] = []
     for row in review_rows:
         assignee = row["assignee"]
         if not assignee:
@@ -1986,13 +1983,13 @@ def _any_spawnable_review(
         if per_profile_cap is not None and running.get(assignee, 0) >= per_profile_cap:
             continue
         if check_respawn_guard(conn, row["id"], lane="review") is None:
-            return True
-    return False
+            spawnable.append(row["id"])
+    return spawnable
 
 
-def _inplace_roots(conn: sqlite3.Connection):
+def _inplace_roots(conn: sqlite3.Connection, review_ids: list[str]):
     from hermes_cli.kanban_db_inplace import OccupiedRoots
-    return OccupiedRoots(conn)
+    return OccupiedRoots(conn, review_ids)
 
 
 def _resolve_default_assignee(default_assignee: Optional[str]) -> Optional[str]:
@@ -2074,17 +2071,18 @@ def _dispatch_once_locked(
     # consume the ENTIRE shared budget, starving reviews under a sustained ready
     # backlog. When spawnable review work exists and there is any budget, hold
     # one slot back.
-    ready_budget = spawn_budget
-    if spawn_budget is not None and spawn_budget > 0 and _any_spawnable_review(
+    spawnable_reviews = _spawnable_review_ids(
         conn, review_rows,
         per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
-    ):
+    )
+    ready_budget = spawn_budget
+    if spawn_budget is not None and spawn_budget > 0 and spawnable_reviews:
         ready_budget = max(spawn_budget - 1, 0)
     lane_kwargs: dict[str, Any] = dict(
         dry_run=dry_run, ttl_seconds=ttl_seconds, board=board,
         failure_limit=failure_limit, spawn_fn=spawn_fn,
         per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
-        occupied_roots=_inplace_roots(conn),
+        occupied_roots=_inplace_roots(conn, spawnable_reviews),  # reviews stake their roots first
     )
     default_assignee = _resolve_default_assignee(default_assignee)
     spawned = 0
