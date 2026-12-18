@@ -9,7 +9,7 @@ of vanishing into "no such process".
 
 import threading
 import time
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 if TYPE_CHECKING:
     from terminal_backends.process_registry import ProcessSession
@@ -27,6 +27,15 @@ class ProcessDetachedMixin:
     _running: dict
     _finished: dict
     _uncollected: dict
+    # Supplied by ProcessCheckpointMixin; annotated (not stubbed) so the MRO keeps the real one.
+    _write_checkpoint: Callable[..., None]
+
+    def _detached_host_fate(self, pid: Optional[int], expected_start: Optional[int]) -> str:
+        raise NotImplementedError
+
+    @staticmethod
+    def _is_host_pid_alive(pid: Optional[int]) -> bool:
+        raise NotImplementedError
 
     def _refresh_detached_session(self, session: Optional["ProcessSession"]) -> Optional["ProcessSession"]:
         """Re-attach, close, or prune a recovered host-PID session.
