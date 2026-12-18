@@ -73,6 +73,12 @@ it('keeps running processes, ages finished ones out after the retention window, 
   expect(rows[2]).toMatchObject({ status: 'failed', detail: 'exit 1 · 5s ago', elapsedSeconds: 12 })
   // A checkpoint-recovered exit without a timestamp never lingers as a phantom row.
   expect(buildProcessRows([{ ...exited('x', 1), exited_at: null }], NOW * 1000)).toEqual([])
+  // An exit nobody collected (no status survived a restart) is lost, never a clean "done".
+  const [uncollected] = buildProcessRows(
+    [{ ...exited('gone', 1), exit_code: null, completion_reason: 'uncollected' }],
+    NOW * 1000
+  )
+  expect(uncollected).toMatchObject({ status: 'lost' })
 })
 
 it('paints a Processes block under the agents without letting either block hide the other', () => {

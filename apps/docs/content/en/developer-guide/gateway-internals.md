@@ -948,6 +948,14 @@ while it stops, drained at startup and post-turn. Agent-notify watchers send no 
 receipt (the agent's next turn is the report) unless the launching turn is still running at exit
 — then the injection only queues a follow-up, so the concise receipt goes out immediately.
 
+Across a restart a watcher always ends in a delivery. A local `notify_on_complete` spawn on a gateway
+writes to the profile's output log and records its exit (`process_registry_output_log.py`), so the
+gateway that re-adopts it from the checkpoint reports the real exit code and output. A pipe-mode
+process recovered as a bare PID (no log) that ends unobserved has no exit status to report: the
+registry never invents one (poll/list stop showing it), but holds the loss for its watcher
+(`ProcessRegistry.uncollected_exit`), which delivers it with `completion_reason: "uncollected"`,
+exit code unknown, and the command + working directory so the agent can check the job's own artifacts.
+
 The idle completion watcher also drains `watch_match` / `watch_disabled`; no user follow-up is
 required. Notify-off drains these without waking. Transport failures are retried; unavailable
 durable completion owners/transports do not spend delivery attempts. Agent-namespaced process

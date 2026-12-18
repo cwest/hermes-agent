@@ -10,7 +10,10 @@ from contextlib import suppress
 from agent.subagents import config as delegate_tool_config
 
 _DONE = ("completed", "success")
-_REASON_STATUS = {"lost": "marked lost because the process backend disappeared"}
+_REASON_STATUS = {
+    "lost": "marked lost because the process backend disappeared",
+    "uncollected": "ended while Hermes was restarting, so its exit status and output were not captured",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -538,6 +541,19 @@ def _delegation_attribution_line(evt: dict) -> str | None:
             + (f' Task: "{goal}"' if goal else ""))
 
 
+def snap_output_tail(raw: str, limit: int) -> str:
+    """The last ``limit`` chars of ``raw``, never starting mid-line, with a truncation marker when cut.
+    Snaps to the nearest *preceding* newline (#23284); when the only newline merely terminates the
+    window (single-line JSON / results), slicing would empty the tail (#131786), so the full window stays."""
+    if len(raw) <= limit:
+        return raw
+    tail = raw[-limit:]
+    nl = tail.find("\n")
+    if nl != -1 and tail[nl + 1:].strip():
+        tail = tail[nl + 1:]
+    return f"[… output truncated — showing last {len(tail)} chars]\n{tail}"
+
+
 def _completion_status(evt: dict) -> str:
     reason = evt.get("completion_reason") or "exited"
     if reason == "killed":
@@ -574,6 +590,11 @@ def format_process_notification(evt: dict) -> str | None:
             + (f"\n({_sup} earlier matches were suppressed by rate limit)" if _sup else "") + "]")
     _exit = evt.get("exit_code", "?")
     _out = evt.get("output", "")
+    if evt.get("completion_reason") == "uncollected":
+        return (
+            f"[IMPORTANT: Background process {_sid} {_completion_status(evt)} (exit code unknown).\n"
+            f"{attribution}Command: {_cmd}\nWorking directory: {evt.get('cwd') or 'unknown'}\n"
+            "Check what the command writes (files, state, its own logs) to learn how it ended.]")
     _signal = ", SIGTERM" if _exit in {-15, 143, "-15", "143"} else ""
     # A subagent-owned process's full output belongs in the child's transcript, not as
     # a raw wall in the parent — trim hard but keep enough tail to recognise failures.
