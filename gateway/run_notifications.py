@@ -1771,6 +1771,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         from agent.redact import redact_terminal_output
         from utils.text import strip_ansi
         from terminal_backends.process_registry import COMPLETION_OUTPUT_CHARS, transform_process_output
+        from agent.completion_notices.rendering import snap_output_tail
         _command = getattr(session, "command", "") or ""
         _raw = strip_ansi(session.output_buffer) if session.output_buffer else ""
         _raw = transform_process_output(_raw, command=_command, returncode=session.exit_code,
@@ -1781,21 +1782,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         # Sized like the spawner asked: when the output IS the payload (a bot DM reply) the process
         # carries a larger completion_output_chars, same budget as the registry's completion (#115334).
         _LIMIT = getattr(session, "completion_output_chars", 0) or COMPLETION_OUTPUT_CHARS
-        # Truncate at line boundaries so notifications never start mid-line (fixes #23284). Keep the last
-        # _LIMIT chars but snap to the nearest preceding newline, then prepend a truncation marker when
-        # output was cut.
-        if len(_raw) > _LIMIT:
-            _tail = _raw[-_LIMIT:]
-            _nl = _tail.find("\n")
-            # The snap targets a *preceding* newline (#23284). When the only
-            # newline in the window merely terminates it (single-line JSON /
-            # results), nothing but that terminator follows, so slicing would
-            # empty the tail (#131786) — keep the full window instead.
-            if _nl != -1 and _tail[_nl + 1:].strip():
-                _tail = _tail[_nl + 1:]
-            _out = f"[… output truncated — showing last {len(_tail)} chars]\n{_tail}"
-        else:
-            _out = _raw
+        _out = snap_output_tail(_raw, _LIMIT)
         return {
             "type": "completion",
             "session_id": session_id,
@@ -1809,6 +1796,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             "completion_reason": getattr(session, "completion_reason", "exited"),
             "termination_source": getattr(session, "termination_source", ""),
             "output": _redact_gateway_user_facing_secrets(_out),
+            # An uncollected exit has no output to read: where it ran is how the agent finds out.
+            **({"cwd": getattr(session, "cwd", "") or ""}
+               if getattr(session, "completion_reason", "") == "uncollected" else {}),
             # Spawning session-db id: lets pre-flight drop this completion if the user /new'd first.
             "parent_session_id": (
                 watcher.get("parent_session_id") or getattr(session, "parent_session_id", "") or ""
@@ -1875,6 +1865,15 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         finally:
             live.discard(watcher["session_id"])
 
+    @staticmethod
+    def _watched_session(process_registry, session_id: str, agent_notify: bool):
+        """The session a watcher tick reads. A recovered PID that ended unobserved is gone from
+        ``get()``, but a promised notice is still owed: it comes back as uncollected, never as silence."""
+        session = process_registry.get(session_id)
+        if session is None and agent_notify:
+            session = process_registry.uncollected_exit(session_id)
+        return session
+
     async def _watch_process(self, watcher: dict) -> None:
         """Poll a background process and push updates until it exits. Mode
         (``display.background_process_notifications``): concise (default one-liner; failures append
@@ -1898,7 +1897,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         retry_interval = interval
         while True:
             await asyncio.sleep(retry_interval)
-            session = process_registry.get(session_id)
+            session = self._watched_session(process_registry, session_id, agent_notify)
             if session is None:
                 break
             surface = should_surface_notification({

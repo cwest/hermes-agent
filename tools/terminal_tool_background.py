@@ -102,7 +102,8 @@ def _stamp_gateway_routing(proc_session, get_session_env) -> None:
 
 
 def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, task_id,
-           session_key, effective_pty, persist_on_release: bool = False, allow_cwd_fallback: bool = False):
+           session_key, effective_pty, persist_on_release: bool = False, allow_cwd_fallback: bool = False,
+           notify_on_complete: bool = False):
     from tools.user_device.binding import current_process_owner  # health: allow PLC0415 -- breaks circular import with tools.terminal_tool
     # The device environment is shared by a chat and its children, not the owner of their jobs.
     call = current_call.get() if env_type == "device" else None
@@ -113,9 +114,10 @@ def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, 
                   owner_task_id=owner, session_key=session_key,
                   persist_on_release=persist_on_release)
     if env_type == "local":
+        # A promised completion must survive a gateway restart: its real exit is read from the log.
         return process_registry.spawn_local(
             env_vars=env.env if hasattr(env, 'env') else None, use_pty=effective_pty,
-            restore_login_path=True, **common)
+            restore_login_path=True, log_output=notify_on_complete, **common)
     session = process_registry.spawn_via_env(env=env, allow_cwd_fallback=allow_cwd_fallback, **common)
     if call is not None and call.active:
         call.background_id = session.id
@@ -214,6 +216,7 @@ def spawn_background_process(
             effective_task_id=effective_task_id, task_id=task_id, session_key=session_key,
             effective_pty=effective_pty, persist_on_release=persist_on_release,
             allow_cwd_fallback=not workdir,  # a named workdir is refused, never swapped for a parent
+            notify_on_complete=bool(notify_on_complete),
         )
         result_data = {"output": "Background process started", "session_id": proc_session.id,
                        "pid": proc_session.pid, "exit_code": 0, "error": None}

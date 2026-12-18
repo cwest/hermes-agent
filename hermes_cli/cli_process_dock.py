@@ -21,7 +21,7 @@ RETAIN_SECONDS = 60
 STARTING_GRACE_SECONDS = 10
 
 # Reader-thread exits report "exited"; `kill_process` / `kill_all` stamp "killed".
-_STATUS_BY_REASON = {"killed": "killed", "lost": "lost"}
+_STATUS_BY_REASON = {"killed": "killed", "lost": "lost", "uncollected": "lost"}
 
 
 def _last_output_line(buffer: str) -> str:
