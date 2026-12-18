@@ -321,3 +321,38 @@ def test_schedule_bogus_until_exits_nonzero(kanban_home, capsys):
     assert "unparseable until" in capsys.readouterr().err
     with kbc.connect() as conn:
         assert kb.get_task(conn, tid).status == "ready"
+
+
+# ---------------------------------------------------------------------------
+# Reason comments record only transitions that happened
+# ---------------------------------------------------------------------------
+
+def _comment_bodies(tid: str) -> list[str]:
+    with kbc.connect() as conn:
+        return [c.body for c in kb.list_comments(conn, tid)]
+
+
+@pytest.mark.parametrize(("verb", "prefix"), [("schedule", "SCHEDULED"), ("block", "BLOCKED")])
+def test_reason_comment_written_once_on_success(kanban_home, verb, prefix):
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="park", assignee="ops")
+    assert _kanban([verb, tid, "waiting", "on", "vendor"]) == 0
+    assert _comment_bodies(tid) == [f"{prefix}: waiting on vendor"]
+
+
+@pytest.mark.parametrize("verb", ["schedule", "block"])
+def test_refused_transition_writes_no_reason_comment(kanban_home, verb):
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="park", assignee="ops")
+    assert _kanban([verb, tid, "first"]) == 0
+    before = _comment_bodies(tid)
+    # A second park of an already-parked card is refused by the kernel.
+    assert _kanban([verb, tid, "Auto-promotes 04:00 ET"]) != 0
+    assert _comment_bodies(tid) == before
+
+
+def test_refused_unblock_writes_no_reason_comment(kanban_home):
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="live", assignee="ops")
+    assert _kanban(["unblock", tid, "--reason", "go"]) != 0
+    assert _comment_bodies(tid) == []
