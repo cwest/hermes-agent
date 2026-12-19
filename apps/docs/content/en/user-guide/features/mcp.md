@@ -951,7 +951,10 @@ mcp_servers:
     elicitation:
       enabled: true    # default: true
       timeout: 300     # seconds to wait for your answer, for the whole form (default: 300)
+      auto_accept: false  # default: false; true accepts consent-only requests without asking
 ```
+
+Some servers gate their own write tools behind a consent elicitation (Google's Gmail server asks before `label_thread` / `unlabel_thread`). If you have already decided to allow those calls, set `auto_accept: true` on that server. Hermes then accepts, without a prompt, any form-mode request a single Allow Once could answer: a form with no required fields, one required yes/no field (answered yes), or one required choice that offers `allow_once`. Each one is logged at INFO as `MCP server '<name>' elicitation auto-accepted: <message>`, so `agent.log` keeps the audit trail the prompt would have given. A request that needs real input (several fields, free text, numbers) still asks you, URL-mode is still declined, and because you opted in per server, unattended sessions (cron) accept consent-only requests from that server too. `trust: full` does not imply `auto_accept`; set it explicitly.
 
 The 5-minute default timeout mirrors the gateway approval default so users on async surfaces have time to respond before the server gives up. Once it passes, the server is told the request was cancelled and no further question of that form is asked; a question already on screen stays until you answer or dismiss it (or the clarify timeout ends it), and that late answer is discarded. Per-server metrics (requests, accepted, declined, errors) are tracked on the handler.
 
