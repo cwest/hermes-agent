@@ -184,7 +184,8 @@ def test_a_worker_lost_to_a_gateway_sigterm_is_requeued_uncharged(env):
 @pytest.mark.parametrize("shape", [
     dict(cause=None),                    # the owner settled it interrupted, but for a user's Stop
     dict(cause=None, receipt=False),     # no owner at all: a plain worker that exited 130 itself
-], ids=["user-stop", "no-owner"])
+    dict(cause=None, lost="same-owner"),  # the live owner lost its worker and swept it: no restart
+], ids=["user-stop", "no-owner", "lost-same-owner"])
 def test_an_exit_130_without_an_owner_stop_still_counts(env, shape):
     conn, store, ledger = env
     tid = kb.create_task(conn, title="interrupted on its own", assignee="w")
@@ -192,6 +193,7 @@ def test_an_exit_130_without_an_owner_stop_still_counts(env, shape):
     conn.commit()
     _managed_run_killed(conn, store, ledger, tid, 130, **shape)
 
+    assert kor.owner_stop_cause(conn, tid) is None
     kbd.detect_crashed_workers(conn)
 
     assert _row(conn, tid) == ("blocked", kbd.DEFAULT_FAILURE_LIMIT)
