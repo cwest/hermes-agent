@@ -6,6 +6,9 @@ import psutil
 
 #: The stop cause booked for an attempt its owner never served because the owner was still starting.
 OWNER_STARTING = "Gateway starting"
+#: The stop cause booked for an attempt whose owner exited before settling it; the next gateway
+#: settled it. The gateway's own restart cause, so ``owner_stopped`` reads it the same way.
+OWNER_RESTARTED = "Gateway restarting"
 #: How long after the owning gateway's own start a run still counts as spawned into its startup. Covers
 #: the per-profile MCP discovery, platform connects and the first workers' interpreter warm-up seen after
 #: a restart (runs spawned up to ~4 min in never reached a live owner); bounded so a worker that is
@@ -54,6 +57,19 @@ def _admission_row(receipt):
     return (rows[0].status, rows[0].outcome) if rows else None
 
 
+def _lost_to_owner_restart(admission, current_epoch, receipt) -> bool:
+    """True when an ``interrupted`` admission with no stored result was lost by an owner that is gone.
+
+    Only ``resolve_unknown`` settles without a result, so the turn was fenced ``unknown`` first.
+    The row keeps the epoch that started it; a ledger whose runtime has since moved to another
+    epoch, under an owner process that no longer exists, means a later gateway generation fenced
+    and settled it. A user's Stop stores a result, and an ``unknown`` the live owner fenced on its
+    own lost worker settles under the epoch that started it: neither is a restart.
+    """
+    return (admission.owner_epoch is not None and current_epoch is not None
+            and admission.owner_epoch != current_epoch and _owner_process_gone(receipt))
+
+
 def owner_stop_cause(conn, task_id):
     """The stop reason the owner recorded when its own restart/shutdown interrupted the task's
     CURRENT run, else None.
@@ -62,6 +78,10 @@ def owner_stop_cause(conn, task_id):
     ``interrupted`` with the cause it sent (``Gateway restarting`` / ``Gateway shutting down``).
     That record, not the worker's exit code, says the supervisor ended the attempt: a user's Stop
     also settles ``interrupted`` and also exits 130, but carries no such cause.
+
+    A gateway that exits before settling (SIGTERM during a model wait) leaves the turn
+    ``started``; the next gateway's boot recovery fences it ``unknown`` and its unattended sweep
+    resolves it ``interrupted`` with no stored result. See ``_lost_to_owner_restart``.
     """
     receipt = _owner_receipt(conn, task_id)
     if not receipt:
@@ -78,6 +98,9 @@ def owner_stop_cause(conn, task_id):
             if not rows or rows[0].status != 'terminal' or rows[0].outcome != 'interrupted':
                 return None
             saved = owner.admissions.settled_result(admission_id=rows[0].admission_id)
+            if saved is None:
+                lost = _lost_to_owner_restart(rows[0], owner.runtime.current_epoch(), receipt)
+                return OWNER_RESTARTED if lost else None
     except (OSError, KeyError, TypeError, ValueError, *STORE_FAILURES):
         return None
     # The stored settlement is the ``{'result': ..., 'usage': ...}`` envelope
