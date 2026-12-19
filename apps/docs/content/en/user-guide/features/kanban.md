@@ -631,7 +631,7 @@ without counting a failure, so a restart can never trip the breaker. A gateway
 that exits before settling (a SIGTERM during a model wait) leaves that record to
 the next gateway: its boot recovery settles the lost admission `interrupted`
 with no stored result, and an admission settled that way under a later runtime
-epoch than the one that started it, by an owner process that is gone, is booked
+epoch than the one that started it, whose owner process is gone, is booked
 `owner_stopped: Gateway restarting` the same way. The
 cause is the discriminator, not the exit code: a worker that exits `130` for a user's
 Stop, a lost worker its live gateway settled, or a worker with no owner at all, still counts. The same holds one step later, for
