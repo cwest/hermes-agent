@@ -1337,18 +1337,37 @@ class _UnresolvedMcpEnvError(ValueError):
         self.failure_class = failure_class
 
 
+def _unresolved_oauth_values(oauth: Any, path: str = "oauth") -> list[tuple[str, str]]:
+    """``(key path, value)`` for each ``oauth.*`` string that kept an unset ``${VAR}`` placeholder."""
+    if isinstance(oauth, dict):
+        return [hit for key, value in oauth.items() for hit in _unresolved_oauth_values(value, f"{path}.{key}")]
+    if isinstance(oauth, list):
+        return [hit for index, value in enumerate(oauth) for hit in _unresolved_oauth_values(value, f"{path}[{index}]")]
+    if not isinstance(oauth, str):
+        return []
+    missed = oauth.missed if isinstance(oauth, _RenderedStr) else bool(_ENV_VAR_PATTERN.search(oauth))
+    return [(path, oauth)] if missed else []
+
+
 def _require_rendered_remote(server_name: str, config: dict) -> dict:
     """*config* back, unless it is a remote server whose ``url`` / ``headers`` still carry a literal
     ``${VAR}`` after rendering: sending that is a guaranteed 401 that reads as a bad credential
-    (#119092), so fail closed naming the variable instead."""
+    (#119092), so fail closed naming the variable instead. An OAuth server's ``oauth.*`` strings are
+    held to the same rule: a placeholder ``client_id`` / ``client_secret`` compared with the client on
+    disk reads as a client change and would discard a valid sign-in."""
     if "url" not in config:
         return config
-    values = [config.get("url") or "", *(config.get("headers") or {}).values()]
-    unresolved = sorted({m.group(1) for value in values for m in _ENV_VAR_PATTERN.finditer(str(value))})
-    if unresolved:
-        refs = ", ".join(f"${{{ref}}}" for ref in unresolved)
+    found = [("url/headers", str(value)) for value in [config.get("url") or "", *(config.get("headers") or {}).values()]]
+    if (config.get("auth") or "").lower().strip() == "oauth":
+        found += _unresolved_oauth_values(config.get("oauth") or {})
+    where: dict[str, set[str]] = {}
+    for location, value in found:
+        for m in _ENV_VAR_PATTERN.finditer(value):
+            where.setdefault(location, set()).add(m.group(1))
+    if where:
+        parts = [f"{', '.join(f'${{{ref}}}' for ref in sorted(refs))} in {location}" for location, refs in where.items()]
         raise _UnresolvedMcpEnvError(
-            f"MCP server '{server_name}': {refs} in url/headers is not set in this profile's "
+            f"MCP server '{server_name}': {'; '.join(parts)} is not set in this profile's "
             ".env or secret source",
             failure_class="missing_credentials",
         )
