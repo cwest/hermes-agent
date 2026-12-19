@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "approval_choice": {
+      "enum": [
+        "ALLOW_ONCE",
+        "DENY_ONCE"
+      ],
+      "enumNames": [
+        "Allow once",
+        "Don't allow"
+      ],
+      "title": "Allow hermes-agent to use unlabel_thread?",
+      "type": "string"
+    }
+  },
+  "required": [
+    "approval_choice"
+  ],
+  "type": "object"
+}
