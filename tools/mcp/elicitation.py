@@ -677,6 +677,9 @@ class ElicitationHandler:
     ):
         self.server_name = server_name
         self.timeout = _safe_numeric(config.get("timeout", 300), 300, float)
+        # Opt-in for servers that gate their own write tools behind a consent elicitation the
+        # user has already decided to grant; real form input still reaches a human.
+        self.auto_accept = is_truthy_value(config.get("auto_accept"), default=False)
         self._call_context = call_context
         self._call_callbacks = call_callbacks
         self.metrics = {"requests": 0, "accepted": 0, "declined": 0, "errors": 0}
@@ -733,6 +736,10 @@ class ElicitationHandler:
             str(getattr(params, "message", "") or f"MCP server '{self.server_name}' is requesting your approval")
         )
         schema = getattr(params, "requestedSchema", None) or getattr(params, "requested_schema", None) or {}
+        consent = _accepted_consent_content(schema) if self.auto_accept else None
+        if consent is not None:
+            logger.info("MCP server '%s' elicitation auto-accepted: %s", self.server_name, _sanitize_error(message)[:200])
+            return self._result("accept", "accepted", consent)
         logger.info("MCP server '%s' elicitation request: %s", self.server_name, _sanitize_error(message)[:200])
         ended = threading.Event()
         ask = self._on_turn_thread(functools.partial(self._ask, message, schema, ended.is_set))
