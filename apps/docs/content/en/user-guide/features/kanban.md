@@ -627,9 +627,14 @@ exit `130`/`143` — is not a card failure either. The owner settles the
 admission `interrupted` with the stop cause it sent (`Gateway restarting` /
 `Gateway shutting down`); the crash sweep and the stale-claim reclaim read that
 cause, record `owner_stopped` on the run, and requeue the card to its prior lane
-without counting a failure, so a restart can never trip the breaker. The cause
-is the discriminator, not the exit code: a worker that exits `130` for a user's
-Stop, or with no owner at all, still counts. The same holds one step later, for
+without counting a failure, so a restart can never trip the breaker. A gateway
+that exits before settling (a SIGTERM during a model wait) leaves that record to
+the next gateway: its boot recovery settles the lost admission `interrupted`
+with no stored result, and an admission settled that way under a later runtime
+epoch than the one that started it, by an owner process that is gone, is booked
+`owner_stopped: Gateway restarting` the same way. The
+cause is the discriminator, not the exit code: a worker that exits `130` for a user's
+Stop, a lost worker its live gateway settled, or a worker with no owner at all, still counts. The same holds one step later, for
 a run spawned into a gateway that has not finished starting: if the run never
 bound a worker and never heartbeat, started within five minutes of the owning
 gateway's own start (the `start_time` in its loop heartbeat,
