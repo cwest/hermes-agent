@@ -24,6 +24,7 @@ import pytest
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli import kanban_owner_recovery as kor
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session, settle_claim
 
@@ -65,10 +66,36 @@ def _owner_settles(store, session_id: str, request_id: str, result: dict | None)
     settle_claim(store, claimed, "interrupted", result=result)
 
 
+def _owner_lost(store, session_id: str, request_id: str, *, restarted: bool) -> None:
+    """The owner admits and starts the card's turn, then loses it without settling.
+
+    ``restarted``: the owner died (SIGTERM during a model wait) and the NEXT gateway's boot recovery
+    fenced the turn ``unknown`` and settled it through the unattended sweep, which stores no turn
+    result. Otherwise the same owner fenced its own lost worker ``unknown`` and settled it.
+    """
+    from gateway.session_unattended_unknown import settle_recovered_unattended
+
+    seed_session(store, session_id, "cli")
+    epoch = store.runtime.begin_epoch(instance_id=f"owner:{request_id}")
+    store.admissions.admit(epoch=epoch, principal_id="uid:501", session_id=session_id, request_id=request_id,
+                           payload={"text": request_id, "kanban_card_v1": {"task_id": request_id}})
+    claimed = store.admissions.claim(epoch=epoch, session_id=session_id)
+    if restarted:
+        epoch = store.runtime.begin_epoch(instance_id=f"next-gateway:{request_id}")
+        store.admissions.recover(epoch=epoch)
+    else:
+        assert store.admissions.mark_unknown(epoch=epoch, admission_id=claimed.admission_id,
+                                             generation=claimed.generation) == "unknown"
+    assert settle_recovered_unattended(store, epoch) == 1
+
+
 def _managed_run_killed(conn, store, ledger, tid: str, exit_code: int, *, cause: str | None,
-                        receipt: bool = True, bound: bool = True) -> int:
+                        receipt: bool = True, bound: bool = True, lost: str | None = None) -> int:
     """Claim ``tid`` and leave a dead managed run: its interpreter exited ``exit_code`` and the owner
-    settled the admission ``interrupted`` with ``cause`` as its recorded stop reason."""
+    settled the admission ``interrupted`` with ``cause`` as its recorded stop reason.
+
+    ``lost`` (``"restart"`` / ``"same-owner"``) instead leaves the admission lost and settled by the
+    unattended-unknown sweep, after a gateway generation change or within the same owner."""
     host = kb._claimer_id().split(":", 1)[0]
     task = kb.claim_task(conn, tid, claimer=f"{host}:owner")
     assert task is not None
@@ -85,7 +112,9 @@ def _managed_run_killed(conn, store, ledger, tid: str, exit_code: int, *, cause:
                                                          "started_at": "x"}, run_id=run)
             kb._append_event(conn, tid, "worker_result", {"pid": interpreter, "claim_lock": task.claim_lock,
                              "exit_code": exit_code, "last_output": ""}, run_id=run)
-    if receipt:
+    if receipt and lost:
+        _owner_lost(store, session_id, request_id, restarted=lost == "restart")
+    elif receipt:
         # The envelope the owner's settlement stores (``session_results.prepare_result``).
         result = {"final_response": "", "interrupted": True}
         if cause:
@@ -131,6 +160,25 @@ def test_a_shutdown_sigterm_is_requeued_like_a_restart(env):
     kbd.detect_crashed_workers(conn)
 
     assert _row(conn, tid) == ("ready", 0)
+
+
+def test_a_worker_lost_to_a_gateway_sigterm_is_requeued_uncharged(env):
+    """The old gateway exited before settling its in-flight admission; the next gateway's
+    unattended-unknown sweep settled it ``interrupted`` with no stored result. The settlement
+    under a later runtime epoch than the one that owned the turn is the restart record."""
+    conn, store, ledger = env
+    tid = kb.create_task(conn, title="lost to sigterm", assignee="w")
+    conn.execute("UPDATE tasks SET consecutive_failures=? WHERE id=?", (kbd.DEFAULT_FAILURE_LIMIT - 1, tid))
+    conn.commit()
+    run = _managed_run_killed(conn, store, ledger, tid, 130, cause=None, lost="restart")
+
+    assert kor.owner_stop_cause(conn, tid) == RESTART
+    kbd.detect_crashed_workers(conn)
+
+    assert _row(conn, tid) == ("ready", kbd.DEFAULT_FAILURE_LIMIT - 1)
+    assert "gave_up" not in _kinds(conn, tid)
+    meta = json.loads(conn.execute("SELECT metadata FROM task_runs WHERE id=?", (run,)).fetchone()[0])
+    assert meta["owner_stopped"] == RESTART
 
 
 @pytest.mark.parametrize("shape", [
