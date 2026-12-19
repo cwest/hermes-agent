@@ -845,6 +845,18 @@ def _build_client_metadata(cfg: dict) -> OAuthClientMetadata:
         return metadata_cls.model_validate(metadata_kwargs)
 
 
+_UNRENDERED_REF = re.compile(r"\$\{[^}]+\}")
+
+
+def _unrendered_ref(value: object) -> str | None:
+    """The first ``${VAR}`` placeholder still in *value*, or None. A rendered config string records
+    whether rendering missed; a fully resolved value is never a placeholder, whatever its text."""
+    if not isinstance(value, str) or getattr(value, "missed", True) is False:
+        return None
+    match = _UNRENDERED_REF.search(value)
+    return match.group(0) if match else None
+
+
 def _invalidate_tokens_on_client_change(
     storage: HermesTokenStorage, new_client_id: str, new_client_secret: str | None) -> None:
     """Drop cached tokens when the configured client identity changes: tokens minted under the old
@@ -853,8 +865,11 @@ def _invalidate_tokens_on_client_change(
     ``client.json`` BEFORE it is overwritten; a matching identity is a no-op.
 
     Matching identity is a no-op so live sessions and valid tokens are preserved. Port of
-    cline/cline#12983's "invalidate tokens when OAuth client changes" invariant.
+    cline/cline#12983's "invalidate tokens when OAuth client changes" invariant. A new identity that
+    still carries an unrendered ``${VAR}`` is an unset variable, not a client change: also a no-op.
     """
+    if _unrendered_ref(new_client_id) or _unrendered_ref(new_client_secret):
+        return
     existing = _read_json(storage._client_info_path())
     if not isinstance(existing, dict):
         return
@@ -885,6 +900,11 @@ def _maybe_preregister_client(storage: HermesTokenStorage, cfg: dict, client_met
     client_id = cfg.get("client_id")
     if not client_id:
         return
+    for key in ("client_id", "client_secret"):
+        if ref := _unrendered_ref(cfg.get(key)):
+            raise ValueError(
+                f"MCP OAuth '{storage._server_name}': {ref} in oauth.{key} is not set in this profile's "
+                ".env or secret source; refusing to replace the stored OAuth client with a placeholder")
     from tools.mcp.auth.coordinator import configured_client_owner_elsewhere  # health: allow PLC0415 -- coordinator imports flows
     info_cls = _sdk_class("OAuthClientInformationFull")
     bound = storage.configured_client_issuer(client_id)
