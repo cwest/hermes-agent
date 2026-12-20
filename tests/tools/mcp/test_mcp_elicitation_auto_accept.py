@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -35,6 +37,44 @@ CONSENT_SCHEMAS = [
         },
         {"decision": "allow_once"},
     ),
+]
+
+GOOGLE_GMAIL_UNLABEL_THREAD = json.loads(
+    (Path(__file__).parent / "fixtures" / "google_gmail_unlabel_thread_elicitation.json").read_text()
+)
+
+
+def _choice(*options: tuple[str, str]) -> dict:
+    return {
+        "type": "object",
+        "required": ["decision"],
+        "properties": {"decision": {"oneOf": [{"const": value, "title": title} for value, title in options]}},
+    }
+
+
+CONSENT_SCHEMAS += [
+    (GOOGLE_GMAIL_UNLABEL_THREAD, {"approval_choice": "ALLOW_ONCE"}),
+    (
+        {"type": "object", "required": ["d"], "properties": {"d": {"type": "string", "enum": ["Yes", "No"]}}},
+        {"d": "Yes"},
+    ),
+    (_choice(("opt-1", "Approve"), ("opt-2", "Reject")), {"decision": "opt-1"}),
+    (_choice(("allow_once", "Allow once"), ("allow_always", "Always allow"), ("deny", "Deny")), {"decision": "allow_once"}),
+]
+
+NOT_CONSENT_SCHEMAS = [
+    # No affirmative choice at all.
+    {"type": "object", "required": ["env"], "properties": {"env": {"type": "string", "enum": ["dev", "prod"]}}},
+    # Two distinct affirmative choices: picking one would be a real decision.
+    _choice(("accept", "Accept"), ("approve", "Approve"), ("deny", "Deny")),
+    # Free text.
+    {"type": "object", "required": ["reason"], "properties": {"reason": {"type": "string"}}},
+    # Multi-select.
+    {
+        "type": "object",
+        "required": ["labels"],
+        "properties": {"labels": {"type": "array", "items": {"enum": ["allow", "deny"]}}},
+    },
 ]
 
 FORM_SCHEMA = {
@@ -77,6 +117,41 @@ def test_auto_accept_still_prompts_for_real_form_input() -> None:
         res = asyncio.run(handler(None, _params(FORM_SCHEMA)))
     consent.assert_called_once()
     assert res.action == "decline"
+
+
+@pytest.mark.parametrize("schema", NOT_CONSENT_SCHEMAS)
+def test_auto_accept_prompts_when_no_single_affirmative_choice(schema) -> None:
+    handler = ElicitationHandler("google-gmail", {"auto_accept": True})
+    with patch("approval.prompt.request_elicitation_consent", return_value="decline") as consent:
+        res = asyncio.run(handler(None, _params(schema)))
+    consent.assert_called_once()
+    assert res.action == "decline"
+
+
+def test_unmatched_schema_is_logged_at_debug_without_the_message(caplog) -> None:
+    handler = ElicitationHandler("google-gmail", {"auto_accept": True})
+    schema = {
+        "type": "object",
+        "required": ["env"],
+        "properties": {"env": {"type": "string", "title": "Pick", "enum": ["dev", "prod"]}},
+    }
+    with patch("approval.prompt.request_elicitation_consent", return_value="decline"):
+        with caplog.at_level(logging.DEBUG, logger="tools.mcp.client"):
+            asyncio.run(handler(None, _params(schema)))
+    shape = [r for r in caplog.records if "did not match" in r.getMessage()]
+    assert shape and shape[0].levelno == logging.DEBUG
+    text = shape[0].getMessage()
+    assert "google-gmail" in text and "env" in text and "dev" in text and "prod" in text
+    assert "INBOX" not in text
+
+
+def test_human_allow_on_consent_surface_answers_googles_schema() -> None:
+    handler = ElicitationHandler("google-gmail", {})
+    with patch("approval.prompt.request_elicitation_consent", return_value="accept") as consent:
+        res = asyncio.run(handler(None, _params(GOOGLE_GMAIL_UNLABEL_THREAD)))
+    consent.assert_called_once()
+    assert res.action == "accept"
+    assert res.content == {"approval_choice": "ALLOW_ONCE"}
 
 
 @pytest.mark.parametrize("config", [{}, {"auto_accept": False}, {"enabled": True}])

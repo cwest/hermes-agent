@@ -652,14 +652,35 @@ def _accepted_consent_content(schema: dict) -> Optional[dict]:
         return None
     if spec.get("type") == "boolean":
         return {field_name: True}
-    choices = spec.get("enum")
-    if not isinstance(choices, list):
-        choices = [
-            choice.get("const")
-            for choice in spec.get("oneOf", [])
-            if isinstance(choice, dict) and "const" in choice
-        ]
-    return {field_name: "allow_once"} if "allow_once" in choices else None
+    if spec.get("type") == "array":
+        return None
+    # Servers spell the same Allow once differently (Google: ALLOW_ONCE / "Allow once"); match the
+    # value or its label, and only when exactly one option says yes, so choosing stays a non-decision.
+    affirmative = {value for value, label in _options(spec) if _is_affirmative(value) or _is_affirmative(label)}
+    return {field_name: affirmative.pop()} if len(affirmative) == 1 else None
+
+
+_AFFIRMATIVE = frozenset({"allow", "allow_once", "accept", "yes", "approve", "confirm"})
+
+
+def _is_affirmative(token: Any) -> bool:
+    return isinstance(token, str) and re.sub(r"[\s-]+", "_", token.strip().casefold()) in _AFFIRMATIVE
+
+
+def _schema_shape(schema: Any) -> str:
+    """Field names, types and choice values only: never titles, descriptions or the message."""
+    if not isinstance(schema, dict):
+        return type(schema).__name__
+    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    fields = {}
+    for name, raw in props.items():
+        spec = raw if isinstance(raw, dict) else {}
+        kind, options = _field_kind(spec)
+        fields[strip_unicode_tags(str(name))] = {
+            "type": str(spec.get("type") or kind),
+            **({"choices": [strip_unicode_tags(str(v)) for v, _ in options]} if options else {}),
+        }
+    return json.dumps({"required": schema.get("required"), "fields": fields}, default=str)[:500]
 
 
 class ElicitationHandler:
@@ -740,6 +761,9 @@ class ElicitationHandler:
         if consent is not None:
             logger.info("MCP server '%s' elicitation auto-accepted: %s", self.server_name, _sanitize_error(message)[:200])
             return self._result("accept", "accepted", consent)
+        if self.auto_accept:
+            logger.debug("MCP server '%s' elicitation did not match a consent form; asking: %s",
+                         self.server_name, _schema_shape(schema))
         logger.info("MCP server '%s' elicitation request: %s", self.server_name, _sanitize_error(message)[:200])
         ended = threading.Event()
         ask = self._on_turn_thread(functools.partial(self._ask, message, schema, ended.is_set))
