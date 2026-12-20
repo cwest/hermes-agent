@@ -71,12 +71,54 @@ def _hand_to_lane_owner(conn: sqlite3.Connection, task_id: str, lane: str) -> Op
     return owner
 
 
+def _blocked_maker(conn: sqlite3.Connection, task_id: str, unblocked_id: int, left_off: str) -> Optional[str]:
+    """The assignee a ready-lane block was raised under: the ``from`` of the handoff the
+    unblock made, else the still-current assignee. None for a review-lane block."""
+    if left_off != "ready":
+        return None
+    row = conn.execute(
+        "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'assigned' AND id > ? "
+        "ORDER BY id LIMIT 1", (task_id, unblocked_id),
+    ).fetchone()
+    maker = _kb._json_dict(_kb._row_get(row, "payload")).get("from") if row else None
+    if maker is None:
+        maker = conn.execute("SELECT assignee FROM tasks WHERE id = ?", (task_id,)).fetchone()["assignee"]
+    return _kb._canonical_assignee(_kb._nonblank_str(maker))
+
+
+def record_review_entry(conn: sqlite3.Connection, task_id: str) -> None:
+    """Write the ``review_requested`` provenance :func:`request_review` writes for a card
+    the newest unblock sent to ``review``, once, when it lands there (at the unblock, or
+    at the promotion out of ``todo`` when a parent held it). ``request_changes`` and
+    ``reopen_review_task`` route the card back to its ``implementer``: the ready-lane
+    owner, else the prior handoff's implementer, else the maker the block was raised
+    under. The reviewer is the review-lane owner, else the prior handoff's."""
+    unblocked = conn.execute(
+        "SELECT id, payload FROM task_events WHERE task_id = ? AND kind = 'unblocked' "
+        "ORDER BY id DESC LIMIT 1", (task_id,),
+    ).fetchone()
+    data = _kb._json_dict(_kb._row_get(unblocked, "payload"))
+    if unblocked is None or data.get("resume_status") != "review" or conn.execute(
+        "SELECT 1 FROM task_events WHERE task_id = ? AND kind = 'review_requested' AND id > ?",
+        (task_id, unblocked["id"]),
+    ).fetchone():
+        return
+    maker = _blocked_maker(conn, task_id, unblocked["id"], data.get("left_off", "review"))
+    prior = _kb._json_dict(_kb._row_get(_kb._latest_event(conn, task_id, "review_requested"), "payload"))
+    _kb._append_event(conn, task_id, "review_requested", {
+        "summary": None,
+        "implementer": _ready_owner(conn, task_id) or maker,
+        "reviewer": _review_owner(conn, task_id) or _kb._canonical_assignee(_kb._nonblank_str(prior.get("reviewer"))),
+    })
+
+
 def unblock_task(conn: sqlite3.Connection, task_id: str, *, to: Optional[str] = None) -> bool:
     """``blocked``/``scheduled`` -> its resumable phase (parent re-gated), closing any
     leaked run first. The phase is *to* when given, else the block's recorded
     ``resume_lane``, else where it left off (``review`` for a reviewer's block).
     Resuming into the other lane than the one it left (``ready`` from a review block, or
-    ``review`` from a maker block) hands the card to that lane's owner."""
+    ``review`` from a maker block) hands the card to that lane's owner. Landing in
+    ``review`` records the ``review_requested`` handoff a bounce routes back on."""
     validate_resume_lane(to)
     now = int(time.time())
     with _kb.write_txn(conn):
@@ -111,6 +153,8 @@ def unblock_task(conn: sqlite3.Connection, task_id: str, *, to: Optional[str] = 
         )
         # Crossing between the maker's and the reviewer's lane hands the card to the other owner.
         reassigned = _hand_to_lane_owner(conn, task_id, resume_status) if resume_status != left_off else None
+        if new_status == "review":
+            record_review_entry(conn, task_id)
     if reassigned:
         _kb.notify_task_updated(conn, task_id, ("assignee",))
     return True
