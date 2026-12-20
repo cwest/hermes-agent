@@ -183,3 +183,98 @@ def test_cli_block_accepts_resume_lane(home_conn) -> None:
     kc.run_slash(f"block {task_id} need a pick --kind needs_input --resume-lane review")
     blocked = [e for e in kb.list_events(home_conn, task_id) if e.kind == "blocked"][-1]
     assert blocked.payload["resume_lane"] == "review"
+
+
+# Every entry into ``review`` leaves the ``review_requested`` provenance that
+# ``request_changes`` and ``reopen_review_task`` route the card back to the maker on.
+
+def _maker_blocked(conn, *, owner_map: str | None = "{ready: maker, review: checker}", **kw) -> str:
+    task_id = kb.create_task(conn, title="Build the thing", assignee="maker")
+    if owner_map is not None:
+        kb.add_comment(conn, task_id, "triager", f"[audit] actor=triager stage=submit\nnotes: state_owners={owner_map}")
+    build = kb.claim_task(conn, task_id, claimer="maker:1")
+    assert kb.block_task(conn, task_id, reason="needs a human grant", kind="needs_input",
+                         expected_run_id=build.current_run_id, **kw)
+    return task_id
+
+
+def _review_requested(conn, task_id) -> list:
+    return [e for e in kb.list_events(conn, task_id) if e.kind == "review_requested"]
+
+
+def _bounce_lands_with_the_maker(conn, task_id) -> None:
+    task = kb.get_task(conn, task_id)
+    assert (task.status, task.assignee) == ("review", "checker")
+    review = kb.claim_review_task(conn, task_id)
+    assert review is not None
+    ok, who = kb.request_changes(conn, task_id, reason="fix the edge case",
+                                 expected_run_id=review.current_run_id)
+    assert (ok, who) == (True, "maker")
+    task = kb.get_task(conn, task_id)
+    assert (task.status, task.assignee) == ("ready", "maker")
+
+
+def test_maker_block_resuming_into_review_can_be_bounced_back_to_the_maker(conn) -> None:
+    task_id = _maker_blocked(conn, resume_lane="review")
+    assert kb.unblock_task(conn, task_id)
+    assert _review_requested(conn, task_id)[-1].payload == {
+        "summary": None, "implementer": "maker", "reviewer": "checker",
+    }
+    _bounce_lands_with_the_maker(conn, task_id)
+
+
+def test_explicit_unblock_to_review_from_a_maker_block_can_be_bounced(conn) -> None:
+    task_id = _maker_blocked(conn)
+    assert kb.unblock_task(conn, task_id, to="review")
+    _bounce_lands_with_the_maker(conn, task_id)
+
+
+def test_without_an_owner_map_the_blocked_maker_is_the_implementer(conn) -> None:
+    task_id = _maker_blocked(conn, owner_map=None)
+    assert kb.unblock_task(conn, task_id, to="review")
+    payload = _review_requested(conn, task_id)[-1].payload
+    assert payload["implementer"] == "maker"
+    assert kb.reopen_review_task(conn, task_id)
+    task = kb.get_task(conn, task_id)
+    assert (task.status, task.assignee) == ("ready", "maker")
+
+
+def test_reviewer_block_resuming_into_review_keeps_the_recorded_implementer(conn) -> None:
+    task_id, review = _in_review(conn, owner_map=None)
+    _block_from_review(conn, task_id, review)
+    assert kb.unblock_task(conn, task_id)
+    assert _review_requested(conn, task_id)[-1].payload == {
+        "summary": None, "implementer": "maker", "reviewer": "checker",
+    }
+    review = kb.claim_review_task(conn, task_id)
+    assert kb.request_changes(conn, task_id, reason="again", expected_run_id=review.current_run_id) == (True, "maker")
+
+
+def test_unblock_into_ready_records_no_review_request(conn) -> None:
+    task_id = _maker_blocked(conn)
+    assert kb.unblock_task(conn, task_id, to="ready")
+    assert kb.get_task(conn, task_id).status == "ready"
+    assert _review_requested(conn, task_id) == []
+
+
+def test_unblock_into_review_behind_an_open_parent_records_the_handoff_on_promotion(conn) -> None:
+    parent = kb.create_task(conn, title="Upstream", assignee="planner")
+    task_id = _maker_blocked(conn, resume_lane="review")
+    kb.link_tasks(conn, parent, task_id)
+    assert kb.unblock_task(conn, task_id)
+    assert kb.get_task(conn, task_id).status == "todo"
+    assert _review_requested(conn, task_id) == []
+    # The parent finishing promotes it into review: that entry records the handoff.
+    kb.claim_task(conn, parent, claimer="planner:1")
+    assert kb.complete_task(conn, parent, result="done", force=True)
+    kb.recompute_ready(conn)
+    assert kb.get_task(conn, task_id).status == "review"
+    assert len(_review_requested(conn, task_id)) == 1
+    _bounce_lands_with_the_maker(conn, task_id)
+
+
+def test_request_review_then_request_changes_is_unchanged(conn) -> None:
+    task_id, review = _in_review(conn)
+    assert len(_review_requested(conn, task_id)) == 1
+    assert kb.request_changes(conn, task_id, reason="nope", expected_run_id=review.current_run_id) == (True, "maker")
+    assert len(_review_requested(conn, task_id)) == 1

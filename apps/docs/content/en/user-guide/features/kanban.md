@@ -445,7 +445,10 @@ concepts the maker then installs. The unblock then lands in `ready` and hands
 the card to the `ready` owner from its `state_owners={...}` owner map (else the
 implementer its review recorded). `hermes kanban unblock --to ready|review <id>`
 overrides both; crossing between the two lanes reassigns to that lane's owner.
-A recorded `resume_lane` applies to that block only.
+A recorded `resume_lane` applies to that block only. A card that lands in
+`review` this way records the same `review_requested` handoff `request_review`
+does (implementer: the `ready` owner, else the earlier handoff's, else the
+blocked maker), so the reviewer can still bounce it with `request_changes`.
 
 If you unblock a task and it later shows up in **`triage`**, the unblock is not
 what put it there. A subsequent *re-block for the same reason* did: after a task
