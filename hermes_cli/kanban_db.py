@@ -2036,10 +2036,9 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
                         "UPDATE tasks SET status = ? WHERE id = ? AND status = 'todo'",
                         (resume_status, task_id),
                     )
-                _append_event(
-                    conn, task_id, "promoted",
-                    {"status": resume_status} if resume_status != "ready" else None,
-                )
+                _append_event(conn, task_id, "promoted", {"status": resume_status} if resume_status != "ready" else None)
+                if resume_status == "review":
+                    record_review_entry(conn, task_id)
                 promoted += 1
     return promoted
 
@@ -4101,7 +4100,7 @@ from hermes_cli.kanban_db_workspace import (
     _scratch_workspace,
 )
 from hermes_cli.kanban_db_schedule import schedule_task, wake_due_scheduled
-from hermes_cli.kanban_db_unblock import unblock_task, validate_resume_lane
+from hermes_cli.kanban_db_unblock import record_review_entry, unblock_task, validate_resume_lane
 from hermes_cli.kanban_db_dispatch import (
     DEFAULT_FAILURE_LIMIT,
     DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS,
