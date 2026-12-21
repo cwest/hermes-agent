@@ -18,6 +18,7 @@ from typing import Optional
 from typing import TYPE_CHECKING
 import contextlib
 
+from hermes_cli.launchagent_refs import launchagent_holding
 from hermes_cli.worktree_ops import release_lsp_clients
 from utils.git import run_git
 
@@ -431,7 +432,9 @@ def _cleanup_worktree_workspace(
     Mirrors the CLI startup pruner (``cli._prune_stale_worktrees``): removal
     requires a clean tree AND every commit reachable from a remote-tracking
     ref; any doubt (dirty, unpushed, unresolvable repo, failing git) preserves
-    it. The auto-generated ``wt/<task-id>`` branch is deleted with it; custom
+    it. A tree a LaunchAgent runs from is kept too: ``done`` can precede the
+    merge, and launchd re-reads the tree on its next restart. The
+    auto-generated ``wt/<task-id>`` branch is deleted with it; custom
     branches are kept. Best-effort."""
     try:
         from hermes_cli.worktree_ops import _worktree_has_unpushed_commits, _worktree_is_dirty
@@ -447,6 +450,13 @@ def _cleanup_worktree_workspace(
         repo_root = common.parent
         if _path_key(wp.resolve(strict=False)) == _path_key(repo_root.resolve(strict=False)):
             return  # never remove the main checkout
+        label = launchagent_holding(wp)
+        if label:
+            _kb._log.info(
+                "Preserving worktree for task %s: LaunchAgent %s runs from %s",
+                task_id, label, wp,
+            )
+            return
         if _worktree_is_dirty(str(wp), str(repo_root)) or _worktree_has_unpushed_commits(str(wp)):
             _kb._log.info(
                 "Preserving worktree for task %s: dirty or unpushed work at %s",
