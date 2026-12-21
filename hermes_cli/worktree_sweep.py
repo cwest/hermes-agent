@@ -260,6 +260,7 @@ def plan_sweep(repo_root: str, max_age_hours: int = 24, settings: Optional[dict]
     if not worktrees_dir.is_dir():
         return []
     from agent.subagents.resumable import pin_reason
+    from hermes_cli.launchagent_refs import launchagent_holding
     pins = ops.resumable_pins()
     candidates = ops._prune_candidates(worktrees_dir, max_age_hours, now, pins=pins)
     doomed_names = {entry.name for entry, _m, _f in candidates}
@@ -273,7 +274,9 @@ def plan_sweep(repo_root: str, max_age_hours: int = 24, settings: Optional[dict]
             continue
         kanban = re.match(r"^t_[0-9a-f]+$", entry.name)
         pinned = None if kanban else pin_reason(str(entry), pins)
+        held = None if kanban or pinned else launchagent_holding(entry)
         action, reason = (("skip-kanban", "owned by kanban gc") if kanban else ("skip-resumable", pinned) if pinned
+                          else ("skip-launchagent", f"LaunchAgent {held} runs from it") if held
                           else ("skip-young", "younger than its age tier"))
         decisions.append(Decision(entry.name, str(entry), action, reason, round(age, 1)))
     verdicts = ops._classify_prune_candidates(repo_root, candidates) if candidates else []
