@@ -202,6 +202,43 @@ def test_resolving_a_path_entry_under_the_home_is_command_lookup(protected_home,
         guard.check(entry.parent, metadata=False)
 
 
+def test_following_a_path_symlink_into_the_home_is_command_lookup(tmp_path, monkeypatch):
+    """A PATH entry outside the home may hold a symlink INTO it (``~/.local/bin/git`` ->
+    ``~/.hermes/scripts/<shim>.sh``); realpath() on the hit lstats the target and its ancestors.
+    That is resolving the command, so metadata on the chain is allowed and nothing else is."""
+    from tests.home_io_guard import HomeIOGuard
+
+    protected_home = tmp_path / "protected"
+    shim = protected_home / "scripts" / "git_shim.sh"
+    shim.parent.mkdir(parents=True)
+    shim.write_text("#!/bin/sh\n", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "git").symlink_to(shim)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    guard = HomeIOGuard(lambda: [protected_home])
+    guard.check(shim, metadata=True)
+    guard.check(shim.parent, metadata=True)
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(shim, metadata=False)
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(protected_home / "scripts" / "other.sh", metadata=True)
+
+
+def test_the_payload_manifest_beside_a_checkout_in_the_home_is_the_install():
+    """``pm.environments._payload_manifest`` reads ``<checkout>/../manifest.json`` to learn whether
+    the checkout is a sealed payload; with the default install (checkout inside the home) that file
+    sits in the guarded root. Reading it is install discovery; changing it is still refused."""
+    from tests.home_io_guard import HomeIOGuard
+
+    guard = HomeIOGuard(lambda: [PROJECT_ROOT.parent])
+    guard.check(PROJECT_ROOT.parent / "manifest.json")
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(PROJECT_ROOT.parent / "manifest.json", destructive=True)
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(PROJECT_ROOT.parent / "manifest.json.bak")
+
+
 def test_checkout_inside_a_guarded_root_is_not_hermes_state():
     """The default install checks the repo out INSIDE the home (install.sh:
     INSTALL_DIR=$HERMES_HOME/hermes-agent): the checkout, its .venv and test

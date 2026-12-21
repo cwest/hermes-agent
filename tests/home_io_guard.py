@@ -48,6 +48,8 @@ _INTERPRETER_PREFIXES = tuple({
 # resolve once at import, as before: they are fixed for the process lifetime.
 _normcase = os.path.normcase
 _INTERPRETER_PREFIX_STRS = tuple(_normcase(os.fspath(p)) for p in _INTERPRETER_PREFIXES)
+# <checkout>/../manifest.json: a sealed payload's manifest sits beside its repo tree.
+_CHECKOUT_PAYLOAD_MANIFEST = _normcase(os.fspath(Path(__file__).resolve().parent.parent.parent / "manifest.json"))
 
 
 def _within(path: str, prefix: str) -> bool:
@@ -108,22 +110,16 @@ class HomeIOGuard:
             # realpath()s the entry itself (is it a Hermes-managed bin dir?), which lstats each of
             # its ancestors. A developer shell puts PM's tool store (~/.hermes/tools/...) on PATH;
             # probing there is command lookup, not reading Hermes state. CI has no such entries.
-            if metadata:
-                path = os.environ.get("PATH", "")
-                cwd = os.getcwd() if self._relative_path_entries(path) else None
-                entries = self._path_entries(path, cwd)
-                if os.path.dirname(absolute) in entries or any(_contains(absolute, entry) for entry in entries):
-                    return
-            # The interpreter's own installation (a PM-managed python under ~/.hermes/tools):
-            # stdlib source reads (linecache, traceback) are not Hermes state either, nor is
-            # realpath() walking up through its ancestors.
-            for prefix in _INTERPRETER_PREFIX_STRS:
-                if _within(absolute, prefix) or (metadata and _contains(absolute, prefix)):
-                    return
+            if metadata and self._is_path_entry_lookup(absolute):
+                return
+            if self._is_own_installation(absolute, metadata=metadata, destructive=destructive):
+                return
             # Check the lexical path first: resolving must not probe a protected
             # tree merely to decide that the original path was forbidden.
             for root in roots:
                 if _within(absolute, root):
+                    if metadata and self._path_symlink_reaches(absolute):
+                        return
                     self.refuse(value)
             if resolved is None:
                 resolved = _normcase(os.path.realpath(absolute))
@@ -175,6 +171,61 @@ class HomeIOGuard:
             _normcase(os.path.normpath(os.path.join(cwd or "", entry)))
             for entry in path.split(os.pathsep) if entry
         )
+
+    @staticmethod
+    def _is_own_installation(absolute: str, *, metadata: bool, destructive: bool) -> bool:
+        # The interpreter's own installation (a PM-managed python under ~/.hermes/tools):
+        # stdlib source reads (linecache, traceback) are not Hermes state either, nor is
+        # realpath() walking up through its ancestors.
+        for prefix in _INTERPRETER_PREFIX_STRS:
+            if _within(absolute, prefix) or (metadata and _contains(absolute, prefix)):
+                return True
+        # The default install checks the repo out at <home>/hermes-agent, and install discovery
+        # (pm.environments._payload_manifest) reads the payload manifest BESIDE the checkout.
+        return not destructive and absolute == _CHECKOUT_PAYLOAD_MANIFEST
+
+    @classmethod
+    def _current_path_entries(cls) -> frozenset[str]:
+        path = os.environ.get("PATH", "")
+        return cls._path_entries(path, os.getcwd() if cls._relative_path_entries(path) else None)
+
+    @classmethod
+    def _is_path_entry_lookup(cls, absolute: str) -> bool:
+        """*absolute* is ``<PATH entry>/<name>``, a PATH entry, or an ancestor of one."""
+        entries = cls._current_path_entries()
+        return os.path.dirname(absolute) in entries or any(_contains(absolute, entry) for entry in entries)
+
+    @classmethod
+    def _path_symlink_reaches(cls, absolute: str) -> bool:
+        """*absolute* is the resolved target of a symlink in a PATH entry, or an ancestor of one.
+
+        A command on PATH may be a symlink into the home (``~/.local/bin/git`` ->
+        ``~/.hermes/scripts/<shim>.sh``); executable resolution realpath()s the hit, which lstats
+        the target and every ancestor. Only metadata calls reach this. The scan is keyed on each
+        entry's mtime, so a symlink a test adds later is seen."""
+        entries = tuple(sorted(cls._current_path_entries()))
+        stamps = []
+        for entry in entries:
+            try:
+                stamps.append(os.stat(entry).st_mtime_ns)
+            except OSError:
+                stamps.append(None)
+        return any(_contains(absolute, target)
+                   for target in cls._symlink_targets(entries, tuple(stamps)))
+
+    @staticmethod
+    @lru_cache(maxsize=8)
+    def _symlink_targets(entries: tuple[str, ...], _stamps: tuple) -> frozenset[str]:
+        targets = set()
+        for entry in entries:
+            try:
+                children = list(os.scandir(entry))
+            except OSError:
+                continue
+            for child in children:
+                if child.is_symlink():
+                    targets.add(_normcase(os.path.realpath(child.path)))
+        return frozenset(targets)
 
     def install(self, monkeypatch):
         def wrap(module, name, parameters, *, metadata=False, destructive=False):
