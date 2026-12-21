@@ -1019,9 +1019,11 @@ def _prune_candidates(worktrees_dir: Path, max_age_hours: int, now: float, pins:
 
     Kanban trees (``t_<hex>``) belong to the kanban gc. Hermes-made trees age on *max_age_hours*,
     deliberately named trees at 3x (``prune_tier_hours``); *force* marks the hard (3x) tier. A tree a
-    resumable subagent pins (*pins*, default ``resumable_pins()``) is never a candidate while the pin lasts.
+    resumable subagent pins (*pins*, default ``resumable_pins()``) is never a candidate while the pin lasts,
+    nor is one a LaunchAgent runs from (``launchagent_refs.launchagent_holding``).
     """
     from agent.subagents.resumable import pin_reason
+    from hermes_cli.launchagent_refs import launchagent_holding
     kanban_re = re.compile(r"^t_[0-9a-f]+$")
     pins = resumable_pins() if pins is None else pins
     candidates: list = []
@@ -1030,6 +1032,9 @@ def _prune_candidates(worktrees_dir: Path, max_age_hours: int, now: float, pins:
             continue
         if pins and (why := pin_reason(str(entry), pins)):
             logger.info("Keeping worktree %s: %s", entry.name, why)
+            continue
+        if label := launchagent_holding(entry):
+            logger.info("Keeping worktree %s: LaunchAgent %s runs from it", entry.name, label)
             continue
         tier_hours = prune_tier_hours(entry.name, max_age_hours)
         try:
