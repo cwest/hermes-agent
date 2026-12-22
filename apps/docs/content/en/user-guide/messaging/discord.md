@@ -479,6 +479,7 @@ Controls whether the bot adds emoji reactions to messages as visual feedback:
 - 👀 added when the bot starts processing your message
 - ✅ added when the response is delivered successfully
 - ❌ added if an error occurs during processing
+- ⏸️ added if the conversation is paused (a turn lost in a restart, for example): your message is saved and answered once the pause lifts. The bot also replies with how to continue (`/discard` or `/reset`), and repeats that reply if you write again after a few minutes.
 
 Disable this if you find the reactions distracting or if the bot's role doesn't have the **Add Reactions** permission.
 

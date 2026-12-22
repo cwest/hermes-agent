@@ -55,7 +55,7 @@ HEALTH_CHECK_STALE_THRESHOLD = 120.0  # seconds without SSE activity before conc
 _MAGIC_EXTENSIONS = ((b"\x89PNG", ".png"), (b"\xff\xd8", ".jpg"), (b"GIF8", ".gif"), (b"%PDF", ".pdf"))
 _MEDIA_TYPE_BY_MIME_PREFIX = (
     ("audio/", MessageType.VOICE), ("image/", MessageType.PHOTO), ("video/", MessageType.VIDEO))
-_OUTCOME_REACTION = {ProcessingOutcome.SUCCESS: "✅", ProcessingOutcome.FAILURE: "❌"}
+_OUTCOME_REACTION = {ProcessingOutcome.SUCCESS: "✅", ProcessingOutcome.FAILURE: "❌", ProcessingOutcome.PAUSED: "⏸️"}
 # send_multiple_images skip reasons → logger.warning args (url, detail).
 _SKIP_IMAGE_LOG = {
     "download": lambda url, detail: ("Signal: failed to download image %s: %s", url, detail),
