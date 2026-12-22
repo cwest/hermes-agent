@@ -2821,11 +2821,13 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         if not message_id:
             return
         now = self._utc_now_iso()
-        if outcome == ProcessingOutcome.SUCCESS:
+        if outcome in (ProcessingOutcome.SUCCESS, ProcessingOutcome.PAUSED):
             # SUCCESS means the base delivered the final (or the stream already had). Attribute it
             # to the inbound id here: streamed/edited finals, fresh-final sends and media-only replies
             # carry no reply anchor (reply_to_mode "off" never does), so the send-path ledger writer
             # cannot mark the row and backfill would re-dispatch it on every reconnect (#113631).
+            # PAUSED: the message is saved in its session's FIFO and answered when the pause lifts;
+            # a backfill re-dispatch would only resolve to that same saved row.
             def _complete(conn):
                 conn.execute(
                     "UPDATE discord_messages SET status='responded', replied=1, updated_at=? WHERE message_id=?",

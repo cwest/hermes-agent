@@ -122,7 +122,7 @@ MATRIX_ALLOW_ROOM_MENTIONS=false
 ```
 
 :::tip[Disabling reactions]
-`MATRIX_REACTIONS=false` turns off the processing-lifecycle emoji reactions (👀/✅/❌) the bot posts on inbound messages. Useful for rooms where reaction events are noisy or aren't supported by all participating clients.
+`MATRIX_REACTIONS=false` turns off the processing-lifecycle emoji reactions (👀/✅/❌, or ⏸️ on a message saved behind a paused conversation) the bot posts on inbound messages. Useful for rooms where reaction events are noisy or aren't supported by all participating clients.
 :::
 
 :::tip[Room-wide mentions]

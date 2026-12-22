@@ -1531,6 +1531,8 @@ The bot can add emoji reactions to messages as visual processing feedback:
 - 👍 when the response is delivered successfully
 - 👎 if an error occurs during processing
 
+If the conversation is paused (a turn lost in a restart, for example), the 👀 stays: your message is saved, not answered yet, and the bot replies with how to continue.
+
 Reactions are **disabled by default**. Enable them in `config.yaml`:
 
 ```yaml

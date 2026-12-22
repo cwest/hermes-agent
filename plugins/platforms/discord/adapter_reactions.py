@@ -1,4 +1,5 @@
-"""Discord processing reactions: 👀 while a message is handled, then ✅ or ❌ by its outcome."""
+"""Discord processing reactions: 👀 while a message is handled, then ✅, ❌ or ⏸️ (saved behind a
+paused session, not answered) by its outcome."""
 from __future__ import annotations
 
 import asyncio
@@ -81,3 +82,5 @@ class DiscordReactionsMixin:
                 await self._add_reaction(message, "✅")
             elif outcome == ProcessingOutcome.FAILURE:
                 await self._add_reaction(message, "❌")
+            elif outcome == ProcessingOutcome.PAUSED:
+                await self._add_reaction(message, "⏸️")  # saved behind a paused session, not answered
