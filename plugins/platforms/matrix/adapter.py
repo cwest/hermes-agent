@@ -2333,7 +2333,9 @@ class MatrixAdapter(BasePlatformAdapter):
         eyes_event_id = self._pending_reactions.pop((room_id, msg_id), None)
         if eyes_event_id:
             schedule_reaction_redaction(self, room_id, eyes_event_id, "processing complete")
-        await self._send_reaction(room_id, msg_id, "\u2705" if outcome == ProcessingOutcome.SUCCESS else "\u274c")
+        final = {ProcessingOutcome.SUCCESS: "\u2705", ProcessingOutcome.FAILURE: "\u274c",
+                 ProcessingOutcome.PAUSED: "\u23f8\ufe0f"}[outcome]
+        await self._send_reaction(room_id, msg_id, final)
 
     async def _on_reaction(self, event: Any) -> None:
         sender = str(getattr(event, "sender", ""))

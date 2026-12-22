@@ -6527,7 +6527,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return
         if outcome == ProcessingOutcome.CANCELLED:
             await self._clear_reactions(chat_id, message_id)
-        else:
+        elif outcome != ProcessingOutcome.PAUSED:  # saved behind a pause: the 👀 (seen) stays
             await self._set_reaction(chat_id, message_id, "\U0001f44d" if outcome == ProcessingOutcome.SUCCESS else "\U0001f44e")
 
 

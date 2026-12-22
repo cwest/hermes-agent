@@ -107,7 +107,9 @@ async def admit_message(authority, event):
             del authority.waiters[receipt.admission_id]
         if adopters.get(receipt.admission_id) is event:
             del adopters[receipt.admission_id]
-        return None if status == 'terminal' else await _redelivered_unknown(authority, admissions, receipt, row)
+        if status == 'terminal':
+            return None
+        return await _redelivered_unknown(authority, admissions, receipt, row, event)
     if accepted is not None and not accepted.done():
         accepted.set_result(None)
     try:
@@ -120,10 +122,20 @@ async def admit_message(authority, event):
                     'queued for moved, so it was dropped. Send it again to continue.')
         if row is not None:
             note_busy_parked(event)  # still queued (saved): answered after the pause, not dropped
-        return pause_notice(authority, receipt.ref, exc.reason)
+            _mark_parked(event)
+        return pause_notice(authority, receipt.ref, exc.reason, event)
     finally:
         if adopters.get(receipt.admission_id) is event:
             del adopters[receipt.admission_id]
+
+
+def _mark_parked(event):
+    """The message is saved behind a pause, not answered: its adapter reports ``PAUSED``, never
+    ``SUCCESS``. Set on every event a ``pre_gateway_dispatch`` rewrite derived it from too, since the
+    adapter task reports the event it received."""
+    while event is not None:
+        event._parked_behind_pause = True
+        event = getattr(event, '_rewritten_from', None)
 
 
 def _marker_adopters(authority):
@@ -274,12 +286,13 @@ async def _release_turn_marker(authority, event):
 
 # A pause only the user can lift (/discard, /reset) is repeated on a later message once this
 # long has passed, so a chat that looks dead says why again (#147820). Transient pauses lift
-# on their own and stay once per episode.
+# on their own and stay once per episode. Only a human message brings the repeat: a bot or an
+# internal wake (a kanban notifier queued behind the pause) never re-nags the chat.
 _PAUSE_RENOTIFY_INTERVAL_SECONDS = 900.0
 _TRANSIENT_PAUSE_REASONS = frozenset({'runtime_draining', 'session_busy'})
 
 
-async def _redelivered_unknown(authority, admissions, receipt, row):
+async def _redelivered_unknown(authority, admissions, receipt, row, event=None):
     """A redelivered message whose own turn was lost (e.g. before startup recovery reached it): a chat
     message settles here, exactly once, and the settlement tells the chat. Only a turn that keeps the
     pause (held, or batched with a Desktop/TUI/API row) is answered with the pause, after re-reading
@@ -291,17 +304,24 @@ async def _redelivered_unknown(authority, admissions, receipt, row):
     now = admissions.get(admission_id=receipt.admission_id)
     if now is None or now.status != 'unknown' or now.generation != row.generation:
         return None
-    return pause_notice(authority, receipt.ref, 'unknown_execution')
+    _mark_parked(event)
+    return pause_notice(authority, receipt.ref, 'unknown_execution', event)
 
 
-def pause_notice(authority, ref, reason):
+def _human_message(event):
+    """A person wrote it: not a bot, not an internal wake. ``None`` (no event) counts as not human."""
+    return event is not None and not getattr(event, 'internal', False) \
+        and not getattr(getattr(event, 'source', None), 'is_bot', False)
+
+
+def pause_notice(authority, ref, reason, event=None):
     """The committed input stays queued behind a paused FIFO (a turn lost across an owner
     restart, or a head the preflight refused). Tell the platform user through the ordinary
-    reply path: once per episode for a transient pause, else again on a later message every
-    ``_PAUSE_RENOTIFY_INTERVAL_SECONDS``; messages in between are admitted silently."""
+    reply path: once per episode for a transient pause, else again on a later human *event*
+    every ``_PAUSE_RENOTIFY_INTERVAL_SECONDS``; messages in between are admitted silently."""
     live = authority.sessions[ref.session_id]
     now = time.monotonic()
-    if live.pause_notified and (reason in _TRANSIENT_PAUSE_REASONS
+    if live.pause_notified and (reason in _TRANSIENT_PAUSE_REASONS or not _human_message(event)
                                 or now - live.pause_notified_at < _PAUSE_RENOTIFY_INTERVAL_SECONDS):
         return None
     live.pause_notified_at = now

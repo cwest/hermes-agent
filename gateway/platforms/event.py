@@ -98,6 +98,18 @@ class ProcessingOutcome(Enum):
     SUCCESS = "success"
     FAILURE = "failure"
     CANCELLED = "cancelled"
+    # Saved behind a paused session FIFO and not answered: the reply sent (if any) was the pause
+    # notice, never the answer, so a success marker would claim work nobody will do.
+    PAUSED = "paused"
+
+
+def completed_outcome(event: Any, delivered: bool) -> "ProcessingOutcome":
+    """The outcome of a handler that returned: whether its reply reached the chat, except that a
+    message the session ingress saved behind a pause (``_parked_behind_pause``) and sent at most the
+    pause notice for is PAUSED. A notice that failed to send stays FAILURE."""
+    if not delivered:
+        return ProcessingOutcome.FAILURE
+    return ProcessingOutcome.PAUSED if getattr(event, "_parked_behind_pause", False) else ProcessingOutcome.SUCCESS
 
 
 @dataclass
@@ -235,6 +247,8 @@ class MessageEvent:
     _loop_session_id: Optional[str] = field(default=None, init=False, repr=False, compare=False)
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
+    # Saved behind a paused session FIFO, not answered (``session_ingress._mark_parked``).
+    _parked_behind_pause: bool = field(default=False, init=False, repr=False, compare=False)
     _stop_revoked_confirm_keys: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
 
     def set_turn_origin(self, origin: Any) -> None:
