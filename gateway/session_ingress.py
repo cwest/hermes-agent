@@ -1,6 +1,7 @@
 """Trusted messaging admission and the existing TurnRunner invocation boundary."""
 import asyncio
 import logging
+import time
 from contextvars import ContextVar
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
@@ -41,6 +42,9 @@ QUEUE_FULL_REPLY = ('⏳ Too many messages are already waiting in this conversat
 # Nothing new was committed: the message id is already admitted with other content.
 ALREADY_ADMITTED_REPLY = ('⚠️ Hermes already received a different message under this message id, so this '
                           'version was not saved. Send it again as a new message to continue.')
+# A human message onto a pause older than this is told again: one notice per episode let a pause
+# that outlived a restart stay silent for hours while every later message looked answered.
+PAUSE_NOTICE_REPEAT_SECONDS = 300.0
 
 
 async def admit_message(authority, event):
@@ -103,7 +107,10 @@ async def admit_message(authority, event):
             del authority.waiters[receipt.admission_id]
         if adopters.get(receipt.admission_id) is event:
             del adopters[receipt.admission_id]
-        return None if status == 'terminal' else pause_notice(authority, receipt.ref, 'unknown_execution')
+        if status == 'terminal':
+            return None
+        _mark_parked(event)
+        return pause_notice(authority, receipt.ref, 'unknown_execution', event)
     if accepted is not None and not accepted.done():
         accepted.set_result(None)
     try:
@@ -116,10 +123,20 @@ async def admit_message(authority, event):
                     'queued for moved, so it was dropped. Send it again to continue.')
         if row is not None:
             note_busy_parked(event)  # still queued (saved): answered after the pause, not dropped
-        return pause_notice(authority, receipt.ref, exc.reason)
+            _mark_parked(event)
+        return pause_notice(authority, receipt.ref, exc.reason, event)
     finally:
         if adopters.get(receipt.admission_id) is event:
             del adopters[receipt.admission_id]
+
+
+def _mark_parked(event):
+    """The message is saved behind a pause, not answered: its adapter reports ``PAUSED``, never
+    ``SUCCESS``. Set on every event a ``pre_gateway_dispatch`` rewrite derived it from too, since the
+    adapter task reports the event it received."""
+    while event is not None:
+        event._parked_behind_pause = True
+        event = getattr(event, '_rewritten_from', None)
 
 
 def _marker_adopters(authority):
@@ -261,14 +278,23 @@ async def _release_turn_marker(authority, event):
         await authority.runner._clear_durable_active_turn(event)
 
 
-def pause_notice(authority, ref, reason):
+def _notice_repeat_due(live, event, now):
+    """A human (not a bot, not an internal wake) wrote onto a pause told about too long ago."""
+    if event is None or getattr(event, 'internal', False) or getattr(event.source, 'is_bot', False):
+        return False
+    return now - live.pause_notified_at >= PAUSE_NOTICE_REPEAT_SECONDS
+
+
+def pause_notice(authority, ref, reason, event=None):
     """The committed input stays queued behind a paused FIFO (a turn lost across an owner
-    restart, or a head the preflight refused). Tell the platform user once per pause episode
-    through the ordinary reply path; later messages onto the same pause are admitted silently."""
+    restart, or a head the preflight refused). Tell the platform user through the ordinary reply
+    path once per pause episode, and again on a human *event* once the last notice is older than
+    ``PAUSE_NOTICE_REPEAT_SECONDS``; other messages onto the same pause are admitted silently."""
     live = authority.sessions[ref.session_id]
-    if live.pause_notified:
+    now = time.monotonic()
+    if live.pause_notified and not _notice_repeat_due(live, event, now):
         return None
-    live.pause_notified = True
+    live.pause_notified, live.pause_notified_at = True, now
     if reason == 'runtime_draining':
         # Transient: the row runs when the restarted owner drains it, so /reset would be wrong advice.
         return '⏳ Hermes is restarting — your message is saved and will be answered when it is back.'

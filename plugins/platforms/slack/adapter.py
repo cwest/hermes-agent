@@ -3221,7 +3221,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if not channel_id:
             return
         await self._react(channel_id, ts, "eyes", team_id, remove=True)
-        final = {ProcessingOutcome.SUCCESS: "white_check_mark", ProcessingOutcome.FAILURE: "x"}
+        final = {ProcessingOutcome.SUCCESS: "white_check_mark", ProcessingOutcome.FAILURE: "x",
+                 ProcessingOutcome.PAUSED: "double_vertical_bar"}
         if outcome in final:
             await self._react(channel_id, ts, final[outcome], team_id, remove=False)
 

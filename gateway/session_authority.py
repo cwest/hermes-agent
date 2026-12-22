@@ -67,6 +67,9 @@ class LiveSession:
     # The messaging ingress tells the platform user once per pause episode (unknown head,
     # preflight refusal), not per message; the drain clears it when the FIFO moves again.
     pause_notified: bool = False
+    # ``time.monotonic()`` of the episode's latest notice: a human message after the repeat bound
+    # (``session_ingress.PAUSE_NOTICE_REPEAT_SECONDS``) is told again, so a long pause is never silent.
+    pause_notified_at: float = 0.0
     # Failed-delegation wakes run in a row with no viewer (session_completion_notes.UNATTENDED_WAKE_LIMIT).
     unattended_wakes: int = 0
     mutation_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
