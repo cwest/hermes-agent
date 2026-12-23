@@ -136,6 +136,11 @@ class WorkerOwnerUnreachable(WorkerOwnerUnavailable):
 # store must refuse to continue instead.
 _CAPACITY_RELEASABLE = frozenset({'compression.archive'})
 
+# Operations whose ``invalid_params`` refusal leaves the store usable: the owner refused before
+# committing and the operation writes no session state, so dropping it loses nothing durable. A
+# refused ``tool.dispatch`` means only that its handler never runs (agent/tool_dispatch_evidence.py).
+_REFUSAL_RELEASABLE = frozenset({'tool.dispatch'})
+
 
 def _caller_summary(limit=8):
     """module:function:line of the frames above this store (its own frames skipped), never
@@ -557,25 +562,41 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                     self.journal = candidate
                     results.append(result)
             except Exception as exc:
-                if str(exc) == 'receipt_result_too_large' and len(self.journal['pending']) == 1:
-                    # The owner refused before committing (its sequence is not consumed): the entry
-                    # can never be answered, so it leaves the journal instead of being resent forever.
-                    # A refused prune is released (the original transcript stays); any other write
-                    # stays a loud, sticky failure, as a refused append always is (#150588).
-                    refused = self.journal['pending'][0]
-                    candidate = dict(self.journal, pending=self.journal['pending'][1:],
-                                     next_sequence=refused['sequence'])
-                    self._save(candidate)
-                    self.journal = candidate
-                    if refused['operation'] in _CAPACITY_RELEASABLE:
-                        self.failure = None
-                        self._failure_retryable = False
-                        raise WorkerPersistenceError('receipt_result_too_large') from exc
+                if self._drop_refused_entry(exc):
+                    raise WorkerPersistenceError(str(exc)) from exc
                 self._record_failure(exc)
                 raise
             self.failure = None
             self._failure_retryable = False
             return results
+
+    def _drop_refused_entry(self, exc):
+        """Take the one pending entry the owner refused before committing out of the journal; True when
+        the store stays writable.
+
+        The owner did not consume the entry's sequence, and resending it can never be answered, so it
+        leaves the journal instead of being resent forever. ``receipt_result_too_large`` releases a
+        refused prune, whose original transcript stays (#150588). ``invalid_params`` releases a refused
+        ``tool.dispatch``: it writes nothing and its handler then never runs, so that one tool call
+        fails and the session stays writable. Any other refused write stays a loud, sticky failure, as a refused
+        append always is: the next entry would take its sequence and the gap would go unseen.
+        """
+        if len(self.journal['pending']) != 1:
+            return False
+        refused = self.journal['pending'][0]
+        if str(exc) == 'receipt_result_too_large':
+            releasable = refused['operation'] in _CAPACITY_RELEASABLE
+        elif str(exc) == 'invalid_params' and refused['operation'] in _REFUSAL_RELEASABLE:
+            releasable = True
+        else:
+            return False
+        candidate = dict(self.journal, pending=[], next_sequence=refused['sequence'])
+        self._save(candidate)
+        self.journal = candidate
+        if releasable:
+            self.failure = None
+            self._failure_retryable = False
+        return releasable
 
     def _send_entry(self, entry):
         """``worker.persist`` for one journal entry, resent while the owner stays silent.

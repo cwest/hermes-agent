@@ -5,6 +5,8 @@ The worker commits one ``tool.dispatch`` receipt immediately before it invokes a
 
 from __future__ import annotations
 
+import base64
+
 import pytest
 
 from persistence import ExecutionGeneration, SessionId
@@ -14,7 +16,9 @@ from persistence.workers.receipts import WorkerToolDispatch
 from tests.contracts.conftest import require_capability, require_failpoints
 from tests.contracts._reference._authority import InjectedFailure, authority_state
 from tests.contracts._reference.workers.receipt import WRITE_FAILPOINT
-from tests.contracts.workers._support import EXECUTION, SESSION, begin_epoch, ident, last_sequence, refused, revision, user, worker
+from tests.contracts.workers._support import (
+    EXECUTION, SESSION, assistant, begin_epoch, ident, last_sequence, refused, revision, user, worker,
+)
 
 OTHER = SessionId("sess-dispatch-other")
 
@@ -62,11 +66,34 @@ def test_the_wire_operation_and_the_typed_verb_share_one_receipt(backend, scope_
     assert store.worker_executions.tool_dispatches(session_id=SESSION) == (typed,)
 
 
+def _thought_signature_id(length: int) -> str:
+    """A Gemini thought-signature call id (``call_<n>__thought__<base64 signature>``) of exactly ``length`` chars."""
+    head = "call_3__thought__"
+    body = base64.b64encode(bytes(range(256)) * (length // 256 + 1)).decode("ascii")
+    return head + body[:length - len(head)]
+
+
+def test_a_provider_call_id_of_any_realistic_length_is_recorded_and_round_trips(backend, scope_a):
+    # The id is opaque and provider-minted: the dispatch receipt accepts whatever the transcript rows
+    # naming the same call accept, or the worker could never run a call its own transcript holds.
+    store, epoch = worker(backend, scope_a)
+    call_id = _thought_signature_id(2000)
+    record = _dispatch(store, epoch, call_id=call_id)
+    assert record.tool_call_id == call_id
+    store.worker_executions.append_transcript(**ident(epoch, sequence=2), messages=[
+        assistant("", tool_calls=[{"id": call_id, "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]),
+        {"role": "tool", "content": "ok", "tool_call_id": call_id, "tool_name": "terminal"}])
+    assert store.worker_executions.tool_dispatches(session_id=SESSION) == (record,)
+    rows = store.messages.read_transcript(SESSION)
+    assert [row.tool_call_id for row in rows if row.role == "tool"] == [call_id]
+
+
 @pytest.mark.parametrize("payload", [
     {"tool_call_id": "", "tool_name": "terminal"},
     {"tool_call_id": "call-1", "tool_name": ""},
-    {"tool_call_id": "c" * 1025, "tool_name": "terminal"},
+    {"tool_call_id": "call-1", "tool_name": "t" * 1025},
     {"tool_call_id": 7, "tool_name": "terminal"},
+    {"tool_call_id": None, "tool_name": "terminal"},
     {"tool_call_id": "call-1"},
     {"tool_call_id": "call-1", "tool_name": "terminal", "extra": 1},
     ["tool_call_id", "tool_name"],
