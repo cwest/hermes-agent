@@ -2,11 +2,11 @@
 
 import ast
 import logging
-import time
 
 import pytest
 
 from agent.redact import mask_secret, redact_sensitive_text, RedactingFormatter
+from tests.fixtures.linear_time import assert_linear
 
 
 @pytest.fixture(autouse=True)
@@ -1522,10 +1522,10 @@ class TestSecretFileAssignmentRedaction:
                                     force=True, file_read=True, secret_file=True)
         assert out.startswith(rc) and self.SYNTH not in out and "5|MAX_TOKENS: 100" in out and "~/pw" not in out
         # The gutter-tolerant anchors must stay linear: a wide indented line is not a stall.
-        wide = "1|" + " " * 20000 + "token:"
-        started = time.perf_counter()
-        assert redact_sensitive_text(wide, force=True, file_read=True, secret_file=True) == wide
-        assert time.perf_counter() - started < 1.0
+        for gutter in ("1|", "", "7\t"):
+            out = assert_linear(lambda line: redact_sensitive_text(line, force=True, file_read=True, secret_file=True),
+                                lambda n, gutter=gutter: gutter + " " * n + "token:", 20000)
+            assert out == gutter + " " * 20000 + "token:"
 
 
 class TestHermesHomePathClassification:

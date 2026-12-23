@@ -85,8 +85,13 @@ _CREDENTIAL_STORE_RES = (
 # NOTE(perf): the key run is possessive and the secret word is checked in the callback
 # (_CFG_SECRET_WORD_RE): ``run{NAMES}run`` backtracked O(n^2) on a long keyword line with no ``=``.
 # ``(?<=api) (?=key)`` keeps the one key spelling with a space, ``api key = X``, in the key run.
+# The leading run and the gutter's own whitespace are possessive. Given back one space at a time,
+# each retry rescanned the rest of the run with ``[ \t]++``, which is O(n^2) on a wide indented line
+# with no ``=``. Nothing is lost: what they would give back could only leave the key empty, and a key
+# with no secret word in it is never masked.
+_POSSESSIVE_GUTTER = r"(?:[0-9]+(?:[|:\-]|\t)[ \t]*+)?"  # _LINE_NUMBER_GUTTER, whitespace possessive
 _INI_ASSIGN = (
-    rf"(^[ \t]*{_LINE_NUMBER_GUTTER}([A-Za-z0-9_.\-]*+(?:(?<=api) (?=key)[A-Za-z0-9_.\-]*+)?+)"
+    rf"(^[ \t]*+{_POSSESSIVE_GUTTER}([A-Za-z0-9_.\-]*+(?:(?<=api) (?=key)[A-Za-z0-9_.\-]*+)?+)"
     r"(?:[ \t]++D[ \t]*+|D[ \t]++|D(?=\S+[ \t]+[^\s#])))(\S(?:[^\r\n]*\S)?)"
 )
 _INI_SPACED_ASSIGN_RE = re.compile(_INI_ASSIGN.replace("D", "="), re.IGNORECASE | re.MULTILINE)

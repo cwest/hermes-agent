@@ -1,8 +1,10 @@
 """The packaged desktop app's update pause for the gateways that run from its MSIX package."""
 
 import json
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -277,7 +279,14 @@ def test_cancel_leaves_a_gateway_that_went_back_to_its_own_planned_restart(tmp_p
 
 @pytest.fixture
 def start(tmp_path, monkeypatch):
-    """Start a real process whose executable lies in this package's folder (a copy of ``sleep``)."""
+    """Start a real process whose executable lies in this package's folder.
+
+    The stand-in is a copy of the test interpreter, not of ``sleep``: a multi-call coreutils (uutils
+    on Ubuntu 26.04) dispatches on its file name and exits at once as ``gateway``, and macOS kills a
+    copied platform binary at exec. ``PYTHONHOME`` lets the copy find its standard library.
+    """
+    python = Path(sys.executable).resolve()
+    env = {**os.environ, "PYTHONHOME": sys.base_prefix}
     folder = tmp_path / "pf" / "WindowsApps" / OLD
     folder.mkdir(parents=True)
     monkeypatch.setenv("ProgramFiles", str(tmp_path / "pf"))
@@ -287,8 +296,10 @@ def start(tmp_path, monkeypatch):
 
     def _start(exe: str, seconds: float) -> subprocess.Popen:
         if not (folder / exe).exists():
-            shutil.copy(shutil.which("sleep") or "/bin/sleep", folder / exe)
-        procs.append(subprocess.Popen([str(folder / exe), str(seconds)], stdin=subprocess.DEVNULL))
+            shutil.copy(python, folder / exe)
+        procs.append(subprocess.Popen(
+            [str(folder / exe), "-S", "-c", "import sys, time; time.sleep(float(sys.argv[1]))", str(seconds)],
+            stdin=subprocess.DEVNULL, env=env))
         return procs[-1]
 
     yield _start
