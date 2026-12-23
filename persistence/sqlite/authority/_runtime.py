@@ -91,6 +91,16 @@ def _text(value):
     return value
 
 
+def _tool_call_id(value):
+    """A provider's tool-call id: a non-empty string of any length. The id is minted by the provider, not
+    the host (a Gemini thought-signature id carries a base64 signature that runs past 1024 chars), and the
+    transcript rows naming the same call store it unbounded, so a cap here would refuse a call the worker's
+    own transcript already holds. The receipt payload bound still caps the whole write."""
+    if not isinstance(value, str) or not value:
+        raise AuthorityRefusal('invalid_params', field='tool_call_id')
+    return value
+
+
 # The contract package keeps the one copy.
 _json = canonical_json
 

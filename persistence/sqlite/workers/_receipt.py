@@ -88,7 +88,7 @@ def annotation_page(conn, execution_id, payload, *, cache=True):
     return {'annotations': pages[page]}
 
 
-from ..authority._runtime import _epoch, _json, _text
+from ..authority._runtime import _epoch, _json, _text, _tool_call_id
 
 # The contract vocabulary keeps the one copy.
 _MESSAGE_FIELDS = WORKER_MESSAGE_FIELDS
@@ -204,7 +204,7 @@ def _worker_tool_dispatch(holder, conn, session_id, payload):
     import time
     if not isinstance(payload, dict) or set(payload) != {'tool_call_id', 'tool_name'}:
         raise AuthorityRefusal('invalid_params')
-    return {'tool_dispatch': {'session_id': session_id, 'tool_call_id': _text(payload['tool_call_id']),
+    return {'tool_dispatch': {'session_id': session_id, 'tool_call_id': _tool_call_id(payload['tool_call_id']),
                               'tool_name': _text(payload['tool_name']), 'dispatched_at': time.time()}}
 
 

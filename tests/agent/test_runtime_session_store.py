@@ -238,3 +238,73 @@ def test_worker_store_persists_and_restores_the_tools_prefix_pin(tmp_path):
             store._outbox_owner.close()
     finally:
         db.close()
+
+
+def _owner_backed_store(tmp_path, db):
+    """A worker store whose owner is the real SQLite authority, answering refusals as the RPC client
+    surfaces them (``WorkerPersistenceError(<reason>)``)."""
+    from persistence.core.errors import AuthorityRefusal
+    from tests.fixtures.storage_seed import seed_session
+    seed_session(db, 'owned', 'cli', system_prompt='prefix')
+    epoch = db.runtime.begin_epoch(instance_id='fixture')
+    scope = dict(epoch=epoch, execution_id='worker', session_id='owned', generation=0)
+    db.worker_executions.register(**scope, kind='compute', adoption_secret='test-secret')
+    def rpc(method, **params):
+        try:
+            return db.worker_executions.persist_operation(**params)
+        except AuthorityRefusal as exc:
+            raise WorkerPersistenceError(exc.reason) from exc
+    return RuntimeSessionStore(rpc, scope, tmp_path / 'outbox')
+
+
+def _call_turn(call_id):
+    return [{'role': 'assistant', 'content': '', 'tool_calls': [
+                {'id': call_id, 'type': 'function', 'function': {'name': 'terminal', 'arguments': '{}'}}]},
+            {'role': 'tool', 'content': 'ok', 'tool_call_id': call_id, 'tool_name': 'terminal'}]
+
+
+def test_a_long_provider_call_id_is_dispatched_and_its_turn_persisted(tmp_path):
+    """A Gemini thought-signature id (``call_<n>__thought__<base64>``) runs to thousands of chars; its
+    dispatch receipt and the assistant/tool rows naming it all commit, and the store stays writable."""
+    import base64
+    from persistence_assembly import open_persistence, profile_scope
+    call_id = ('call_0__thought__' + base64.b64encode(os.urandom(1600)).decode('ascii'))[:2000]
+    db = open_persistence(profile_scope(home=tmp_path))
+    try:
+        store = _owner_backed_store(tmp_path, db)
+        try:
+            assert store.record_tool_dispatch('owned', call_id, 'terminal')['tool_call_id'] == call_id
+            assert store.append_messages_batch('owned', _call_turn(call_id)) == 2
+            store.queue_token_counts('owned', input_tokens=1)
+            store.flush_token_counts()
+            assert store.failure is None
+            assert [d.tool_call_id for d in db.worker_executions.tool_dispatches(session_id='owned')] == [call_id]
+        finally:
+            store._outbox_owner.close()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize('call_id', ['', 7, None])
+def test_a_refused_dispatch_fails_only_that_call_and_the_session_stays_writable(tmp_path, call_id):
+    """The owner still refuses a malformed call id, but a refused ``tool.dispatch`` writes nothing and
+    its handler never runs, so it must not latch the store: the turn's later rows still land."""
+    from persistence_assembly import open_persistence, profile_scope
+    db = open_persistence(profile_scope(home=tmp_path))
+    try:
+        store = _owner_backed_store(tmp_path, db)
+        try:
+            with pytest.raises(WorkerPersistenceError, match='invalid_params'):
+                store.record_tool_dispatch('owned', call_id, 'terminal')
+            assert store.failure is None
+            assert store.journal['pending'] == []
+            assert store.append_messages_batch('owned', [{'role': 'user', 'content': 'after'}]) == 1
+            assert store.record_tool_dispatch('owned', 'call-2', 'terminal')['tool_call_id'] == 'call-2'
+            store.queue_token_counts('owned', input_tokens=1)
+            store.flush_token_counts()
+            assert store.failure is None
+            assert [d.tool_call_id for d in db.worker_executions.tool_dispatches(session_id='owned')] == ['call-2']
+        finally:
+            store._outbox_owner.close()
+    finally:
+        db.close()
