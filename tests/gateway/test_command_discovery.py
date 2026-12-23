@@ -32,7 +32,10 @@ async def _rpc_result(ws, rid):
 async def _legacy_ws_snapshot(root, home, env, requests):
     legacy_home = home.parent / 'legacy-state'
     legacy_home.mkdir(mode=0o700)
-    shutil.copy2(home / 'config.yaml', legacy_home / 'config.yaml')
+    # Pin the in-process dispatcher: with dashboard.sessions at its default (gateway), this serve
+    # would start a gateway of its own and relay /api/ws to it, comparing the daemon with itself.
+    config = json.loads((home / 'config.yaml').read_text())
+    (legacy_home / 'config.yaml').write_text(json.dumps({**config, 'dashboard': {'sessions': 'legacy'}}))
     for directory in ('skills', 'plugins'):
         shutil.copytree(home / directory, legacy_home / directory)
     legacy_env = {**env, 'HERMES_HOME': str(legacy_home),
@@ -61,6 +64,8 @@ async def _legacy_ws_snapshot(root, home, env, requests):
                     results.append(await _rpc_result(ws, rid))
             process.send_signal(signal.SIGINT)
             assert process.wait(timeout=20) == 0
+            # The baseline is the in-process dispatcher only if this serve never relayed to a gateway.
+            assert not (legacy_home / 'gateway-starts.log').exists(), 'legacy serve relayed /api/ws to a gateway'
             return results, {'legacy_ws_pid': process.pid, 'legacy_ws_port': port,
                              'legacy_ws_exit': process.returncode}
         finally:
