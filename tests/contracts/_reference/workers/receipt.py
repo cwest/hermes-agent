@@ -84,6 +84,13 @@ def text(value: Any) -> str:
     return value
 
 
+def tool_call_id(value: Any) -> str:
+    """A provider's tool-call id: a non-empty string of any length, else ``invalid_params``."""
+    if not isinstance(value, str) or not value:
+        refuse("invalid_params")
+    return value
+
+
 def number(value: Any) -> float:
     """A finite int or float, else ``invalid_params``."""
     if type(value) not in (int, float) or not math.isfinite(value):
