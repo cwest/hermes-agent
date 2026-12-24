@@ -86,6 +86,102 @@ def test_block_loop_detected_event_emitted(kanban_home: Path) -> None:
         assert payload.get("kind") == "capability"
 
 
+def _reblock_needs_input(conn, tid, *, first, second, comment_author=None, comment_after_unblock=False):
+    """needs_input(first) -> [comment] -> unblock -> [comment] -> run -> needs_input(second)."""
+    kb.block_task(conn, tid, reason=first, kind="needs_input")
+    if comment_author and not comment_after_unblock:
+        kb.add_comment(conn, tid, comment_author, "None of these work. Pitch a new round.")
+    kb.unblock_task(conn, tid)
+    if comment_author and comment_after_unblock:
+        kb.add_comment(conn, tid, comment_author, "None of these work. Pitch a new round.")
+    _make_running_again(conn, tid)
+    kb.block_task(conn, tid, reason=second, kind="needs_input")
+    return kb.get_task(conn, tid)
+
+
+@pytest.mark.parametrize("after_unblock", [False, True])
+def test_answered_taste_gate_round_two_stays_blocked(kanban_home: Path, after_unblock: bool) -> None:
+    """A human answers a needs_input pick and the worker asks a NEW question:
+    that is a second round, not a loop, so it stays ``blocked``."""
+    with kbc.connect_closing() as conn:
+        tid = _running_task(conn)
+        task = _reblock_needs_input(
+            conn, tid, first="pick O1, O2 or O3", second="round 2: pick O4, O5 or O6",
+            comment_author="default", comment_after_unblock=after_unblock,
+        )
+        assert (task.status, task.block_recurrences) == ("blocked", 1)
+        assert not [e for e in kb.list_events(conn, tid) if e.kind == "block_loop_detected"]
+
+
+def test_same_reason_reblock_without_comment_still_trips(kanban_home: Path) -> None:
+    with kbc.connect_closing() as conn:
+        tid = _running_task(conn)
+        task = _reblock_needs_input(conn, tid, first="pick O1-O3", second="pick O1-O3")
+        assert task.status == "triage"
+
+
+def test_new_reason_without_human_comment_still_trips(kanban_home: Path) -> None:
+    """A worker rephrasing its own question is still a loop."""
+    with kbc.connect_closing() as conn:
+        tid = _running_task(conn)
+        task = _reblock_needs_input(conn, tid, first="pick O1-O3", second="please pick one of O1-O3")
+        assert task.status == "triage"
+
+
+def test_new_reason_with_only_the_workers_own_comment_still_trips(kanban_home: Path) -> None:
+    with kbc.connect_closing() as conn:
+        tid = _running_task(conn)
+        task = _reblock_needs_input(
+            conn, tid, first="pick O1-O3", second="pick O4-O6",
+            comment_author="worker", comment_after_unblock=True,
+        )
+        assert task.status == "triage"
+
+
+def test_same_reason_with_human_comment_still_trips(kanban_home: Path) -> None:
+    """The human replied but the worker asks the identical question again."""
+    with kbc.connect_closing() as conn:
+        tid = _running_task(conn)
+        task = _reblock_needs_input(conn, tid, first="pick O1-O3", second="pick O1-O3", comment_author="default")
+        assert task.status == "triage"
+
+
+def test_answered_reblock_does_not_reset_a_later_true_loop(kanban_home: Path) -> None:
+    """Round 2 stays blocked; an unanswered round-2 repeat then trips triage."""
+    with kbc.connect_closing() as conn:
+        tid = _running_task(conn)
+        _reblock_needs_input(conn, tid, first="pick O1-O3", second="pick O4-O6", comment_author="default")
+        kb.unblock_task(conn, tid)
+        _make_running_again(conn, tid)
+        kb.block_task(conn, tid, reason="pick O4-O6", kind="needs_input")
+        assert kb.get_task(conn, tid).status == "triage"
+
+
+def test_cli_block_echo_comment_is_not_an_answer(kanban_home: Path) -> None:
+    """``hermes kanban block`` echoes ``BLOCKED: <reason>`` under the caller's
+    profile; that echo must not exempt a re-block from the loop count."""
+    with kbc.connect_closing() as conn:
+        tid = _running_task(conn)
+        kb.block_task(conn, tid, reason="pick O1-O3", kind="needs_input")
+        kb.add_comment(conn, tid, "default", "BLOCKED: pick O1-O3")
+        kb.unblock_task(conn, tid)
+        _make_running_again(conn, tid)
+        kb.block_task(conn, tid, reason="pick one of O1-O3 please", kind="needs_input")
+        assert kb.get_task(conn, tid).status == "triage"
+
+
+def test_answered_capability_reblock_still_trips(kanban_home: Path) -> None:
+    """The exemption is the taste-gate (needs_input) path only."""
+    with kbc.connect_closing() as conn:
+        tid = _running_task(conn)
+        kb.block_task(conn, tid, reason="no creds", kind="capability")
+        kb.add_comment(conn, tid, "default", "try again")
+        kb.unblock_task(conn, tid)
+        _make_running_again(conn, tid)
+        kb.block_task(conn, tid, reason="still no creds for X", kind="capability")
+        assert kb.get_task(conn, tid).status == "triage"
+
+
 # ---------------------------------------------------------------------------
 # Dependency routing
 # ---------------------------------------------------------------------------
