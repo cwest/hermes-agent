@@ -467,6 +467,11 @@ a second sign-off) is not a loop. Release each gate with `hermes kanban promote
 <id>` rather than `unblock`: a promotion out of `blocked` records the
 decision and resets the recurrence counter, so the next gate parks in `blocked`
 again instead of tripping the breaker.
+
+A `needs_input` re-block that asks a new question after someone other than the
+assignee commented on the previous block (a taste gate's second round of
+options after the first round was rejected) also restarts the count. Same
+reason, or no outside comment, still counts as a loop.
 :::
 
 ## Enabling tools for a chat agent [#enabling-tools-for-a-chat-profile]
