@@ -913,6 +913,8 @@ _LATER_TASK_COLUMNS = (
     ("worker_started_at", "worker_started_at INTEGER"),
     # Wake deadline (epoch) of a ``scheduled`` park; NULL = woken only by unblock.
     ("scheduled_until", "scheduled_until INTEGER"),
+    # PR URL a ``dependency`` block waits on merging; NULL = parent cards only.
+    ("wait_pr", "wait_pr TEXT"),
 )
 
 _NOTIFY_SUB_COLUMNS = (

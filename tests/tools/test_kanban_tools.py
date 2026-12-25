@@ -621,6 +621,24 @@ def test_block_dependency_without_open_parent_is_rekinded(worker_env):
     assert (d["ok"], d["status"], d["block_kind"]) == (True, "blocked", "needs_input")
     assert d["requested_kind"] == "dependency"
     assert "no parent is open" in d["note"]
+    assert "wait_pr" in d["note"]
+
+
+def test_block_dependency_with_wait_pr_parks_in_todo(worker_env):
+    """A worker waiting on a done parent's unmerged PR names it and parks in todo."""
+    from tools import kanban_tools as kt
+
+    pr = "https://github.com/o/r/pull/373"
+    d = json.loads(kt._handle_block({"reason": "waiting on #373", "kind": "dependency", "wait_pr": pr}))
+    assert (d["ok"], d["status"], d["block_kind"], d["wait_pr"]) == (True, "todo", "dependency", pr)
+    assert "note" not in d
+
+
+def test_block_rejects_a_wait_pr_that_is_not_a_pr_url(worker_env):
+    from tools import kanban_tools as kt
+
+    d = json.loads(kt._handle_block({"reason": "x", "kind": "dependency", "wait_pr": "PR #373"}))
+    assert "wait_pr" in d["error"]
 
 
 def test_heartbeat_extends_claim_expires(worker_env):
