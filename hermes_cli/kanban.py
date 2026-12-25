@@ -990,6 +990,11 @@ def _commented(conn, reason: Optional[str], author, prefix: str, op):
 def _cmd_block(args: argparse.Namespace) -> int:
     reason = _joined_words(args.reason)
     kind = getattr(args, "kind", None)
+    wait_pr = getattr(args, "wait_pr", None)
+    try:
+        wait_pr = kb.validate_wait_pr(wait_pr, kind)
+    except ValueError as e:
+        return _err(f"kanban block: {e}")
     author = _profile_author()
     ids = _bulk_ids(args)
     suffix = f": {reason}" if reason else ""
@@ -999,7 +1004,8 @@ def _cmd_block(args: argparse.Namespace) -> int:
             landed = kb.get_task(conn, tid)
             where = landed.status if landed else "blocked"
             if where == "todo":
-                return f"{tid} → todo (dependency wait){suffix}"
+                waits = f" until {wait_pr} merges" if wait_pr else ""
+                return f"{tid} → todo (dependency wait{waits}){suffix}"
             if kind == "dependency" and where == "blocked":
                 return f"Blocked {tid} as needs_input (no open parent to wait on){suffix}"
             if where == "triage":
@@ -1011,8 +1017,22 @@ def _cmd_block(args: argparse.Namespace) -> int:
 
         op = _commented(conn, reason, author, "BLOCKED", lambda tid: kb.block_task(
             conn, tid, reason=reason, kind=kind, expected_run_id=_worker_run_id_for(tid),
-            resume_lane=getattr(args, "resume_lane", None)))
+            resume_lane=getattr(args, "resume_lane", None), wait_pr=wait_pr))
         return _bulk_apply(ids, op, ok_msg, lambda tid: f"cannot block {tid}")
+
+
+def _cmd_pr_closed(args: argparse.Namespace) -> int:
+    """Webhook entry point: a closed PR settles every card whose dependency block waits on it."""
+    state = "merged" if args.merged == "true" else "closed"
+    try:
+        with kbc.connect_closing() as conn:
+            settled = kb.release_pr_waits(conn, pr_url=args.pr_url, state=state)
+            if settled:
+                kb.recompute_ready(conn)
+    except ValueError as e:
+        return _err(f"kanban pr-closed: {e}")
+    print(f"{settled} card(s) waiting on {args.pr_url} settled ({state})")
+    return 0
 
 
 def _cmd_schedule(args: argparse.Namespace) -> int:
@@ -1366,7 +1386,7 @@ _HANDLERS = {
     "comment": _cmd_comment, "attach": _cmd_attach,
     "attachments": _cmd_attachments, "attach-rm": _cmd_attach_rm,
     "complete": _cmd_complete, "edit": _cmd_edit, "block": _cmd_block,
-    "schedule": _cmd_schedule, "unblock": _cmd_unblock,
+    "schedule": _cmd_schedule, "unblock": _cmd_unblock, "pr-closed": _cmd_pr_closed,
     "request-review": _cmd_request_review, "request-changes": _cmd_request_changes,
     "reopen-review": _cmd_reopen_review, "promote": _cmd_promote,
     "archive": _cmd_archive, "tail": _cmd_tail, "dispatch": _cmd_dispatch,

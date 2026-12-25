@@ -323,6 +323,9 @@ _SPECS = [
         _arg("--resume-lane", choices=["ready", "review"],
              help="Lane the unblock returns the card to. Omit to resume where it left off; "
                   "a reviewer whose question the maker acts on sets 'ready'."),
+        _arg("--wait-pr", metavar="PR_URL",
+             help="With --kind dependency: wait in todo until this GitHub PR merges, even when "
+                  "every parent is already done. A PR closed unmerged hands the card to a human."),
     ], help="Mark one or more tasks blocked"),
     _cmd("schedule", [
         _TASK_ID,
@@ -339,6 +342,11 @@ _SPECS = [
                   "resume lane, else where it left off). Crossing lanes reassigns to that lane's owner."),
         _TASK_IDS,
     ], help="Return blocked/scheduled tasks to ready, or todo while parents remain open"),
+    _cmd("pr-closed", [
+        _arg("pr_url", help="GitHub PR URL (https://github.com/OWNER/REPO/pull/N)"),
+        _arg("--merged", required=True, choices=["true", "false"],
+             help="The pull_request event's merged flag"),
+    ], help="Settle cards whose dependency block waits on this PR (merge webhook entry point)"),
     _cmd("request-review", [
         _TASK_ID,
         _arg("--summary", help="What was implemented and how it was verified — shown to the reviewer."),

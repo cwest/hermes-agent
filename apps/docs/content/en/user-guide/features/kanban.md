@@ -474,6 +474,35 @@ options after the first round was rejected) also restarts the count. Same
 reason, or no outside comment, still counts as a loop.
 :::
 
+### Waiting on a PR merge [#waiting-on-a-pr-merge]
+
+A parent becomes `done` at reviewer PASS with a green contract, before anyone
+merges its PR. A child that needs the parent's code on the base branch (a
+release step, a rebase onto the merged change) can find every parent `done` and
+still have nothing to build on. A plain `kind=dependency` block has no open
+parent to wait on in that case and becomes a sticky `needs_input`. Name the PR
+instead:
+
+```bash
+hermes kanban block <id> "waiting on #373 to merge" --kind dependency \
+  --wait-pr https://github.com/OWNER/REPO/pull/373
+```
+
+(`kanban_block(kind="dependency", wait_pr=...)` from a worker.) The card parks in
+`todo` and a `dependency_wait` event records the PR. It leaves the wait when the PR
+merges (`pr_wait_released` event), then the parent gate applies as usual. Two
+paths see the merge:
+
+- **The merge webhook**: `hermes kanban pr-closed <PR_URL> --merged true|false`
+  settles every card waiting on that PR at once, with no GitHub lookup.
+- **Every dispatcher tick** asks `gh` for the state of each PR a card waits on,
+  so a missed webhook delays the wake by one tick at most. As long as `gh` can
+  read the PR, a missed webhook never strands the card.
+
+A PR closed without merging (or deleted) can never satisfy the wait. The card goes
+to `blocked` as `needs_input` with `rekind_reason: pr_closed_unmerged` for a
+human to decide. A `gh` lookup that fails leaves the card waiting.
+
 ## Enabling tools for a chat agent [#enabling-tools-for-a-chat-profile]
 
 The Desktop Kanban plugin displays the board; it does not grant the chat agent
@@ -508,7 +537,7 @@ Dispatcher-owned workers receive their task lifecycle tools automatically.
 | `kanban_complete` | Finish with `summary` + `metadata` structured handoff. | at least one of `summary` / `result` |
 | `kanban_request_review` | Start same-card review with a durable `summary`, optional `metadata`, and optional reviewer agent. The task moves to `review`; this is not a block. | `summary` |
 | `kanban_request_changes` | Reviewer verdict from an active review run. Closes that run, reapplies parent gating, and routes the task to its original implementer without block-loop accounting. | `reason` |
-| `kanban_block` | Stop work and route by why: `kind=dependency` (waits in `todo`, auto-resumes when an incomplete parent finishes; with no open parent it is recorded as `needs_input` instead, since the wait could never be satisfied), `needs_input`/`capability`/`transient` (surface to a human). Repeated same-kind re-blocks auto-escalate to `triage`. Optional `resume_lane` (`ready`/`review`) sets where the unblock sends the card. | `reason` |
+| `kanban_block` | Stop work and route by why: `kind=dependency` (waits in `todo`, auto-resumes when an incomplete parent finishes; with no open parent it is recorded as `needs_input` instead, since the wait could never be satisfied), `needs_input`/`capability`/`transient` (surface to a human). A `dependency` block may name `wait_pr` (a GitHub PR URL): a parent counts as `done` at reviewer PASS, before its PR merges, so a card that needs the merged code waits in `todo` on the PR itself and resumes when it merges (see [Waiting on a PR merge](#waiting-on-a-pr-merge)). Repeated same-kind re-blocks auto-escalate to `triage`. Optional `resume_lane` (`ready`/`review`) sets where the unblock sends the card. | `reason` |
 | `kanban_heartbeat` | Signal liveness during long operations. Pure side-effect. | — |
 | `kanban_comment` | Append a durable note to the task thread. | `task_id`, `body` |
 | `kanban_attach` | Attach a file to a task by passing its bytes inline (base64); stored under the task's attachments dir (25 MB cap). | file bytes + name |
@@ -1041,8 +1070,9 @@ hermes kanban comment <id> "<text>" [--author NAME]
 
 # Bulk verbs — accept multiple ids:
 hermes kanban complete <id>... [--result "..."] [--force]
-hermes kanban block <id> "<reason>" [--ids <id>...] [--kind K] [--resume-lane ready|review]
+hermes kanban block <id> "<reason>" [--ids <id>...] [--kind K] [--resume-lane ready|review] [--wait-pr PR_URL]
 hermes kanban unblock [--to ready|review] <id>...
+hermes kanban pr-closed <PR_URL> --merged true|false                 # merge webhook: settle cards waiting on that PR
 hermes kanban archive <id>...
 
 hermes kanban request-review <id> [--summary "..."] [--metadata JSON] [--reviewer PROFILE]

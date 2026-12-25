@@ -639,6 +639,7 @@ class Task:
     block_recurrences: int = 0               # unblock-loop counter, see BLOCK_RECURRENCE_LIMIT
     completion_contract: Optional[str] = None
     scheduled_until: Optional[int] = None    # epoch wake deadline of a ``scheduled`` park
+    wait_pr: Optional[str] = None            # PR URL a ``dependency`` block waits on merging
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Task:
@@ -670,7 +671,7 @@ _TASK_EPOCH_COLUMNS = ("created_at", "started_at", "completed_at", "claim_expire
 _TASK_OPTIONAL_COLUMNS = (
     "branch_name", "project_id", "tenant", "result", "idempotency_key", "worker_pid",
     "max_runtime_seconds", "current_run_id", "workflow_template_id",
-    "current_step_key", "max_retries", "session_id", "completion_contract",
+    "current_step_key", "max_retries", "session_id", "completion_contract", "wait_pr",
 )
 # Text columns where "" is stored/read as "not set".
 _TASK_EMPTY_IS_NULL_COLUMNS = (
@@ -879,7 +880,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     -- Wake deadline (epoch) set by ``schedule_task`` from ``--until`` / a
     -- SCHEDULED_UNTIL marker; the dispatcher tick wakes due parks. NULL =
     -- event-park, woken only by unblock.
-    scheduled_until      INTEGER
+    scheduled_until      INTEGER,
+    -- GitHub PR URL a ``dependency`` block waits on merging (see
+    -- ``kanban_db_dependency``); NULL = waits on parent cards only.
+    wait_pr              TEXT
 );
 
 CREATE TABLE IF NOT EXISTS task_links (
@@ -1982,7 +1986,8 @@ def _resume_status_from_events(conn: sqlite3.Connection, task_id: str) -> str:
 def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) -> int:
     """Wake due ``scheduled`` parks, then promote ``todo``/``blocked`` tasks whose
     parents are all done/archived; returns the count. Opens its own IMMEDIATE
-    txn — call OUTSIDE any write txn.
+    txn — call OUTSIDE any write txn. A card still waiting on a PR merge
+    (``wait_pr``) is not a candidate; :func:`release_pr_waits` clears that.
 
     ``blocked`` is skipped when sticky (explicit ``kanban_block``) or when
     ``consecutive_failures`` reached the limit (else the breaker could never
@@ -2000,7 +2005,8 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
         promoted += wake_due_scheduled(conn, int(time.time()))
         todo_rows = conn.execute(
             "SELECT id, status, consecutive_failures, max_retries "
-            "FROM tasks WHERE status IN ('todo', 'blocked')"
+            "FROM tasks WHERE status IN ('todo', 'blocked') "
+            "AND NOT (status = 'todo' AND wait_pr IS NOT NULL)"
         ).fetchall()
         for row in todo_rows:
             task_id = row["id"]
@@ -2045,30 +2051,6 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
 
 # --- Claim / complete / block ---
 
-def _parents_satisfied(conn: sqlite3.Connection, task_id: str) -> bool:
-    """Return whether every direct parent is terminal for dependency gating."""
-    return conn.execute(
-        "SELECT 1 FROM task_links l "
-        "JOIN tasks p ON p.id = l.parent_id "
-        "WHERE l.child_id = ? "
-        "AND p.status NOT IN ('done', 'archived') LIMIT 1", (task_id,),
-    ).fetchone() is None
-
-
-def unsatisfied_parents(conn: sqlite3.Connection, task_id: str) -> list[tuple[str, str]]:
-    """``(parent_id, status)`` for every direct parent :func:`_parents_satisfied`
-    still counts as open (``done`` / ``archived`` release the child), in id
-    order, so a refusal or a board view can name the blockers instead of the
-    caller guessing. Read-only."""
-    rows = conn.execute(
-        "SELECT p.id, p.status FROM task_links l "
-        "JOIN tasks p ON p.id = l.parent_id "
-        "WHERE l.child_id = ? AND p.status NOT IN ('done', 'archived') "
-        "ORDER BY p.id", (task_id,),
-    ).fetchall()
-    return [(row["id"], row["status"]) for row in rows]
-
-
 def _claim_and_open_run(
     conn: sqlite3.Connection, task_id: str, source_status: str, lock: str, expires: int, now: int,
     *, event_extra: Optional[dict] = None, expect_assignee: Optional[str] = None,
@@ -2081,6 +2063,7 @@ def _claim_and_open_run(
            SET status        = 'running',
                claim_lock    = ?,
                claim_expires = ?,
+               wait_pr       = NULL,
                started_at    = COALESCE(started_at, ?)
          WHERE id = ?
            AND status = '{source_status}'
@@ -3073,12 +3056,15 @@ def edit_task(
 def block_task(
     conn: sqlite3.Connection, task_id: str, *, reason: Optional[str] = None,
     kind: Optional[str] = None, expected_run_id: Optional[int] = None,
-    resume_lane: Optional[str] = None,
+    resume_lane: Optional[str] = None, wait_pr: Optional[str] = None,
 ) -> bool:
     """``running``/``ready`` -> ``blocked`` (or ``todo`` / ``triage``, see
-    :func:`_route_block`). ``kind='dependency'`` with no incomplete parent is
-    re-kinded to ``needs_input`` (sticky) so ``recompute_ready`` cannot
-    promote it into a context-free respawn. ``transient`` still counts
+    :func:`_route_block`). ``kind='dependency'`` with no incomplete parent and
+    no ``wait_pr`` is re-kinded to ``needs_input`` (sticky) so
+    ``recompute_ready`` cannot promote it into a context-free respawn.
+    ``wait_pr`` (a GitHub PR URL, ``dependency`` only) parks the card in
+    ``todo`` until that PR merges, even when every parent is already ``done``
+    (see :mod:`hermes_cli.kanban_db_dependency`). ``transient`` still counts
     toward the loop breaker so a forever-flaky task escalates. True on any
     transition.
 
@@ -3096,6 +3082,7 @@ def block_task(
     if kind is not None and kind not in VALID_BLOCK_KINDS:
         raise ValueError(f"block kind must be one of {sorted(VALID_BLOCK_KINDS)} or None")
     validate_resume_lane(resume_lane)
+    wait_pr = validate_wait_pr(wait_pr, kind)
     with write_txn(conn):
         cur_row = conn.execute(
             "SELECT status, block_kind, block_recurrences FROM tasks WHERE id = ?", (task_id,),
@@ -3126,14 +3113,7 @@ def block_task(
             return True
         source_status = _retry_status_for_run(conn, task_id) if cur_row["status"] == "running" else "ready"
         requested_kind = kind
-        rekind_reason = None
-        # ``dependency`` only waits on incomplete parents. A worker filing that
-        # kind with none open would park in ``todo`` and ``recompute_ready``
-        # would promote+respawn it context-free on the next tick. Re-kind to
-        # ``needs_input`` so it is sticky until a human unblocks.
-        if kind == "dependency" and _parents_satisfied(conn, task_id):
-            kind = "needs_input"
-            rekind_reason = "no_open_parent"
+        kind, rekind_reason = resolve_dependency_kind(conn, task_id, kind, wait_pr)
         prev_kind = _row_get(cur_row, "block_kind")
         new_status, event_kind, set_sql, params, payload = _route_block(
             kind, reason, source_status, prev_kind=prev_kind,
@@ -3143,6 +3123,8 @@ def block_task(
         if rekind_reason:
             payload["requested_kind"] = requested_kind
             payload["rekind_reason"] = rekind_reason
+        if wait_pr:
+            payload["pr"] = wait_pr
         if resume_lane:
             payload["resume_lane"] = resume_lane
         sql = f"""
@@ -3151,11 +3133,12 @@ def block_task(
                        claim_lock    = NULL,
                        claim_expires = NULL,
                        worker_pid    = NULL,
+                       wait_pr       = ?,
                        {set_sql}
                  WHERE id = ?
                    AND status IN ('running', 'ready')
                 """
-        params = (*params, task_id)
+        params = (wait_pr, *params, task_id)
         if expected_run_id is not None:
             sql += " AND current_run_id = ?"
             params = (*params, int(expected_run_id))
@@ -3445,7 +3428,7 @@ def promote_task(
     # unblock-loop memory (``unblock`` keeps it) and ``from`` makes it an active_pr handoff.
     released = cur_status == "blocked"
     with write_txn(conn):
-        if conn.execute("UPDATE tasks SET status = 'ready'" + (
+        if conn.execute("UPDATE tasks SET status = 'ready', wait_pr = NULL" + (
                 ", block_kind = NULL, block_recurrences = 0" if released else "")
                 + " WHERE id = ? AND status = ?", (task_id, cur_status)).rowcount != 1:
             return False, f"task {task_id} status changed during promotion"
@@ -3475,12 +3458,6 @@ def _reclaim_dangling_run(
             """,
             (note, now, int(stale["current_run_id"])),
         )
-
-
-def _landing_status_after_parents(conn: sqlite3.Connection, task_id: str) -> str:
-    """``ready`` if every parent is terminal else ``todo`` — the re-gate shared by
-    unblock/reopen so neither can spawn a child whose upstream is unfinished."""
-    return "ready" if _parents_satisfied(conn, task_id) else "todo"
 
 
 def reopen_review_task(conn: sqlite3.Connection, task_id: str) -> bool:
@@ -4075,6 +4052,15 @@ from hermes_cli.kanban_db_workspace import (
 from hermes_cli.kanban_db_schedule import schedule_task, wake_due_scheduled
 from hermes_cli.kanban_db_unblock import record_review_entry, unblock_task, validate_resume_lane
 from hermes_cli.kanban_db_block_routing import _needs_input_was_answered, _route_block
+from hermes_cli.kanban_db_dependency import (
+    _landing_status_after_parents,
+    _parents_satisfied,
+    promote_after_pr_waits,
+    release_pr_waits,
+    resolve_dependency_kind,
+    unsatisfied_parents,
+    validate_wait_pr,
+)
 from hermes_cli.kanban_db_dispatch import (
     DEFAULT_FAILURE_LIMIT,
     DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS,
