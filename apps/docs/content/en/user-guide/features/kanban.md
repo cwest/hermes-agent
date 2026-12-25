@@ -496,7 +496,8 @@ paths see the merge:
 - **The merge webhook**: `hermes kanban pr-closed <PR_URL> --merged true|false`
   settles every card waiting on that PR at once, with no GitHub lookup.
 - **Every dispatcher tick** asks `gh` for the state of each PR a card waits on,
-  so a missed webhook delays the wake by one tick at most and never strands the card.
+  so a missed webhook delays the wake by one tick at most. As long as `gh` can
+  read the PR, a missed webhook never strands the card.
 
 A PR closed without merging (or deleted) can never satisfy the wait. The card goes
 to `blocked` as `needs_input` with `rekind_reason: pr_closed_unmerged` for a

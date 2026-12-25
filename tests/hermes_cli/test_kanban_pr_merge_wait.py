@@ -129,6 +129,16 @@ def test_merge_of_another_pr_does_not_wake_the_card(conn, pr_states) -> None:
     assert kb.get_task(conn, child).status == "todo"
 
 
+def test_known_state_without_a_pr_url_is_rejected_and_settles_nothing(conn, pr_states) -> None:
+    _parent, child = _done_parent_and_running_child(conn)
+    kb.block_task(conn, child, reason="waiting on #373", kind="dependency", wait_pr=PARENT_PR)
+
+    with pytest.raises(ValueError, match="pr_url"):
+        kb.release_pr_waits(conn, state="merged")
+    kb.recompute_ready(conn)
+    assert kb.get_task(conn, child).status == "todo"
+
+
 def test_pr_wait_still_holds_after_a_reopened_parent_finishes(conn, pr_states) -> None:
     """The PR wait and the parent gate are independent: clearing either alone
     is not enough to resume the child."""

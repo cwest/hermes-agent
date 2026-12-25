@@ -100,7 +100,8 @@ def release_pr_waits(
     """Settle ``todo`` cards waiting on a PR; returns how many left the wait.
 
     ``pr_url`` limits the pass to cards waiting on that PR. ``state`` is the PR's
-    state when the caller already knows it (the merge webhook); otherwise each
+    state when the caller already knows it (the merge webhook) and requires
+    ``pr_url``; otherwise each
     distinct PR is looked up once with ``gh``, outside the write transaction.
     ``merged`` clears the wait (the parent gate still applies on the next
     ``recompute_ready``); ``closed``/``not_found`` hands the card to a human as
@@ -108,6 +109,9 @@ def release_pr_waits(
     """
     from hermes_cli import kanban_pr_state as _kps
 
+    if state is not None and pr_url is None:
+        # A known state describes one PR; without the URL it would settle every wait.
+        raise ValueError("release_pr_waits: state requires pr_url")
     canonical = validate_wait_pr(pr_url, "dependency") if pr_url is not None else None
     sql = "SELECT id, wait_pr FROM tasks WHERE status = 'todo' AND wait_pr IS NOT NULL"
     rows = conn.execute(sql + (" AND wait_pr = ?" if canonical else ""), (canonical,) if canonical else ()).fetchall()
