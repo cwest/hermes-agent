@@ -723,6 +723,8 @@ This is useful for MCP servers whose capabilities change dynamically (e.g. a ser
 
 The refresh is lock-protected so rapid-fire notifications from the same server don't cause overlapping refreshes. Prompt and resource change notifications (`prompts/list_changed`, `resources/list_changed`) are received but not yet acted on.
 
+A reconnect is treated the same way. When Hermes reconnects to a server (a stdio child that died and is respawned on the next call, or a remote server whose session dropped), it reads the tool list again and brings the registry up to date: new tools are registered, tools the server dropped are removed, and changed schemas are published. That covers upgrading a stdio server's binary under a running session: once the old child exits, the next call starts the new binary and its tools appear without a `/reload mcp`. If the list hasn't changed, nothing is re-registered.
+
 ### Reloading
 
 If you change MCP config, use:
@@ -733,7 +735,9 @@ If you change MCP config, use:
 
 This reloads MCP servers from config and refreshes the available tool list. It is also the explicit way to re-probe availability-gated tools (Docker, plugin credentials such as `HASS_TOKEN`, OAuth…): a session's tool set is otherwise frozen, so a credential or daemon that appears mid-session is only picked up on `/reload mcp`, `/new`, or context compaction. For runtime tool changes pushed by the server itself, see [Dynamic Tool Discovery](#dynamic-tool-discovery) above.
 
-Reloading rebuilds the tool list baked into the system prompt, so it invalidates the provider's prompt cache and asks first (Approve Once / Always Approve / Cancel; `approvals.mcp_reload_confirm: false` turns the question off). A word typed after the command answers it in the CLI, the TUI and chat platforms: `/reload mcp now` reloads without asking, `/reload mcp always` reloads and then turns the question off, and `/reload mcp cancel` reloads nothing. Any confirm word of your display language works the same way.
+In the Desktop app, typing `/reload mcp` (or `/reload skills`) reloads for the chat you typed it in, just like the reload button on the MCP settings page. `/restart` there asks for confirmation and restarts the gateway, the same action as the restart button in **Settings → System**.
+
+Reloading rebuilds the tool list baked into the system prompt, so it invalidates the provider's prompt cache and asks first (Approve Once / Always Approve / Cancel; `approvals.mcp_reload_confirm: false` turns the question off). A word typed after the command answers it in the CLI, the TUI, Desktop and chat platforms: `/reload mcp now` reloads without asking, `/reload mcp always` reloads and then turns the question off, and `/reload mcp cancel` reloads nothing. Any confirm word of your display language works the same way.
 
 A running messaging gateway (`hermes gateway run`) also watches `config.yaml` on its own: within about a minute of you removing an `mcp_servers` entry or setting `enabled: false`, that server's connection is torn down; a newly added entry is connected. A server whose first connect failed (an unreachable host, or an OAuth server on a headless box that had no token yet) is retried automatically on its connect cooldown schedule (30 s, doubling up to 10 min) once you fix the cause. No restart or `/reload mcp` needed for the edit to take effect.
 

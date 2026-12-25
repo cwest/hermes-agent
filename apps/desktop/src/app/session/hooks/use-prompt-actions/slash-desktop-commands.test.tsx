@@ -8,6 +8,7 @@ import { rememberDesktopCommandsCatalog, resolveDesktopCommand } from '@/lib/des
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
 import { $connection } from '@/store/session'
 import { dropSessionState } from '@/store/session-states'
+import { runGatewayRestart } from '@/store/system-actions'
 
 import { useHermesConfig } from '../use-hermes-config'
 
@@ -38,6 +39,11 @@ vi.mock('@/store/profile-share', async importOriginal => ({
 vi.mock('@/store/gateway', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   requestGatewayForAgent: vi.fn()
+}))
+
+vi.mock('@/store/system-actions', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runGatewayRestart: vi.fn(async () => true)
 }))
 
 // The wording the active shell renders (the redesign by default).
@@ -565,6 +571,78 @@ describe('/timestamps, /palette, /worktree, /statusbar', () => {
   it('/worktree and /statusbar are named refusals that say what to use instead', () => {
     expect(resolveDesktopCommand('/worktree')?.surface.kind).toBe('unavailable')
     expect(resolveDesktopCommand('/statusbar')?.surface.kind).toBe('unavailable')
+  })
+})
+
+describe('/reload and /restart', () => {
+  it("/reload mcp reloads this chat's MCP servers through reload.mcp, never slash.exec", async () => {
+    const requestGateway = gateway(method =>
+      method === 'reload.mcp'
+        ? { status: 'reloaded', message: 'MCP servers reconciled (no server changes)', session: 'applied' }
+        : undefined
+    )
+
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/reload mcp')
+    await handle.submitText('/reload mcp now')
+
+    expect(callsOf(requestGateway, 'reload.mcp')).toEqual([
+      { session_id: RUNTIME_SESSION_ID },
+      { session_id: RUNTIME_SESSION_ID, answer: 'now' }
+    ])
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
+    expect(renderedText(handle)).toContain('MCP servers reconciled')
+  })
+
+  it("shows the owner's confirmation prompt when approvals.mcp_reload_confirm is on", async () => {
+    const prompt = 'Reply `/reload mcp now` to proceed'
+    const requestGateway = gateway(method =>
+      method === 'reload.mcp' ? { status: 'confirm_required', message: prompt } : undefined
+    )
+
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/reload mcp')
+
+    expect(renderedText(handle)).toContain(prompt)
+  })
+
+  it('/reload skills rescans skills through skills.reload', async () => {
+    const requestGateway = gateway(method =>
+      method === 'skills.reload' ? { output: 'Reloading skills...\n3 skill(s) available' } : undefined
+    )
+
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/reload skills')
+
+    expect(callsOf(requestGateway, 'skills.reload')).toEqual([{ session_id: RUNTIME_SESSION_ID }])
+    expect(renderedText(handle)).toContain('3 skill(s) available')
+  })
+
+  it('bare /reload answers with the forms that run here', async () => {
+    const requestGateway = gateway(() => undefined)
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/reload')
+
+    expect(renderedText(handle)).toContain(copy.reloadUsage)
+
+    for (const method of ['reload.mcp', 'skills.reload', 'reload.env', 'slash.exec']) {
+      expect(callsOf(requestGateway, method)).toEqual([])
+    }
+  })
+
+  it('/restart runs the confirmed gateway restart Settings → System uses', async () => {
+    vi.mocked(runGatewayRestart).mockClear()
+    const requestGateway = gateway(() => undefined)
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/restart')
+
+    expect(vi.mocked(runGatewayRestart)).toHaveBeenCalledWith(undefined, { confirm: true })
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
   })
 })
 

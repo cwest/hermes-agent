@@ -40,4 +40,7 @@ export interface DesktopCommandNotices {
   timestampsUsage: string
   timestampsOn: string
   timestampsOff: string
+  reloadUsage: string
+  mcpReloaded: string
+  skillsReloaded: string
 }

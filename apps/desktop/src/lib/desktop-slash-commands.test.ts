@@ -403,10 +403,52 @@ describe('desktop slash command curation', () => {
     // /pause runs on the owner's slash.exec, so the desktop offers it.
     expect(isDesktopSlashSuggestion('/pause')).toBe(true)
     expect(desktopSlashUnavailableMessage('/sethome')).toBe('/sethome is only used from messaging platforms.')
-    expect(desktopSlashUnavailableMessage('/restart')).toBe('/restart is only used from messaging platforms.')
     expect(desktopSlashUnavailableMessage('/login')).toBe('/login is managed from the desktop sidebar.')
     // User-activated extensions are never hidden.
     expect(isDesktopSlashSuggestion('/gif-search')).toBe(true)
+  })
+
+  // Both have a working desktop implementation (the MCP settings reload and Settings → System's
+  // restart), so the typed command reaches it instead of an "unavailable" line.
+  it('runs /reload and /restart as desktop actions', () => {
+    rememberDesktopCommandsCatalog(undefined)
+
+    expect(resolveDesktopCommand('/reload')?.surface).toEqual({ kind: 'action', action: 'reload' })
+    expect(resolveDesktopCommand('/restart')?.surface).toEqual({ kind: 'action', action: 'restart' })
+
+    for (const name of ['/reload', '/restart']) {
+      expect(isDesktopSlashCommand(name)).toBe(true)
+      expect(desktopSlashUnavailableMessage(name)).toBeNull()
+      expect(isDesktopSlashExtensionCommand(name)).toBe(false)
+    }
+
+    expect(isDesktopSlashSuggestion('/reload')).toBe(true)
+    expect(desktopSlashCommandArgumentMode('/reload')).toBe('options')
+  })
+
+  it('keeps the action over an older catalog that still marks them unavailable', () => {
+    rememberDesktopCommandsCatalog({
+      ...REGISTRY_CATALOG,
+      commands: {
+        ...REGISTRY_CATALOG.commands,
+        '/reload': { desktop: 'advanced' },
+        '/restart': { desktop: 'messaging' }
+      }
+    })
+
+    expect(resolveDesktopCommand('/reload')?.surface.kind).toBe('action')
+    expect(resolveDesktopCommand('/restart')?.surface.kind).toBe('action')
+  })
+
+  // `/reload-mcp` is retired on every surface; its notice names the form that now runs here.
+  it('answers the retired /reload-mcp with the runnable /reload mcp', () => {
+    rememberDesktopCommandsCatalog({
+      ...REGISTRY_CATALOG,
+      retired: { '/reload-mcp': '`/reload-mcp` is now `/reload mcp`.' }
+    })
+
+    expect(desktopRetiredSlashNotice('/reload_mcp')).toContain('/reload mcp')
+    expect(resolveDesktopCommand('/reload')?.surface).toEqual({ kind: 'action', action: 'reload' })
   })
 
   // Every registry command the popover offers takes a route that runs: a local action, picker or
