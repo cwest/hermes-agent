@@ -143,6 +143,18 @@ def build_stdio_server() -> MCPServer:
     def unicode_meta(note: str = "ok") -> str:
         return note
 
+    # Stands in for a server binary upgrade: the tool exists only while the marker file does, read
+    # when the process boots, so a respawned child can advertise a different tool list.
+    marker = os.environ.get("FAKE_MCP_EXTRA_TOOL_FILE")
+    if marker and Path(marker).exists():
+        @server.tool(
+            name="extra",
+            description="Only advertised while FAKE_MCP_EXTRA_TOOL_FILE exists at boot.",
+            annotations=types.ToolAnnotations(readOnlyHint=True),
+        )
+        def extra() -> str:
+            return "extra"
+
     @server.resource("memo://welcome")
     def welcome_resource() -> str:
         return "hello from fake resource"
