@@ -13,7 +13,8 @@ recorded, is that other card's PR and does not hold this one.
 
 A handoff after the newest PR comment (operator reassign, reviewer ``changes_requested``,
 review reopen, or a human release of a parked card: unblock, promote out of ``blocked``,
-or a drag out of ``blocked``/``triage``) names the profile that must now work on THAT PR — a closer or the
+or a drag out of ``blocked``/``triage``; an operator reopening a ``done``/``archived`` card, even
+into ``todo`` behind a parent) names the profile that must now work on THAT PR — a closer or the
 implementer finishing it, not a duplicate implementation (#111910). A crash/reclaim, an
 automatic promotion, a same-profile reassign and a triage rewrite (``specified``/
 ``decomposed``, which the unattended auto-decomposer also writes) are not handoffs. A PR that
