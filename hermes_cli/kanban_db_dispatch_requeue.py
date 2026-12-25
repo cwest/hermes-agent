@@ -20,6 +20,10 @@ REQUEUE_KINDS_SQL = ", ".join(f"'{k}'" for k in REQUEUE_KINDS)
 # decision, so it hands the card back even to the profile that already holds it.
 HUMAN_HELD_LANES = frozenset({"blocked", "triage"})
 
+# Lanes a card rests in once its work is finished. Only an operator moves a card out of one,
+# and doing so asks for that work again, its open PR included.
+FINISHED_LANES = frozenset({"done", "archived"})
+
 
 def held_by_recent_success(conn: sqlite3.Connection, task_id: str, now: int, window: int) -> bool:
     """A completed run within ``window`` with no deliberate re-queue after it.
@@ -70,6 +74,19 @@ def _releases_to_ready(data: dict) -> bool:
     return data.get("status") == "ready" and _leaves_human_lane(data)
 
 
+def _reopens_finished_card(data: dict) -> bool:
+    """An operator reopening a ``done``/``archived`` card, by a direct drag (``from``) or by
+    reopening an ancestor, which retracts the finished descendant (``previous_status``). The
+    landing lane does not matter: a card reopened into ``todo`` behind a parent still reaches
+    ``ready`` only through the automatic promote, which is no handoff of its own."""
+    prior = data.get("from", data.get("previous_status"))
+    return prior in FINISHED_LANES and data.get("status") not in FINISHED_LANES
+
+
+def _status_hands_off(data: dict) -> bool:
+    return _releases_to_ready(data) or _reopens_finished_card(data)
+
+
 # Kinds whose payload decides whether they are a handoff. The other handoff
 # kinds (``unblocked``, the review bounces) are one by definition: only a
 # deliberate human or reviewer act writes them. ``promoted_manual`` always
@@ -77,14 +94,15 @@ def _releases_to_ready(data: dict) -> bool:
 _PAYLOAD_RULES = {
     "assigned": _moves_owner,
     "promoted_manual": _leaves_human_lane,
-    "status": _releases_to_ready,
+    "status": _status_hands_off,
 }
 
 
 def is_handoff_event(kind: str, payload: Optional[str]) -> bool:
     """Whether ``kind`` names a profile that must now work on the card's open PR:
     an ``assigned`` to a DIFFERENT profile, a promotion out of a human-held lane, a
-    status move from one into ``ready``, or a kind with no payload rule. Payloads written before
+    status move from one into ``ready``, a status move reopening a finished card, or a kind
+    with no payload rule. Payloads written before
     ``from`` was recorded are not trusted as handoffs: fail closed."""
     rule = _PAYLOAD_RULES.get(kind)
     if rule is None:
