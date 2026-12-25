@@ -195,10 +195,17 @@ KANBAN_BLOCK_SCHEMA = _schema(
             "description": (
                 "Why you're blocked. 'dependency' waits in todo and "
                 "resumes automatically when an incomplete parent finishes; "
-                "if no parent is open it is recorded as needs_input instead. "
-                "The others surface to a human. Omit only if none apply."
+                "if no parent is open and no wait_pr is given it is recorded "
+                "as needs_input instead. The others surface to a human. Omit "
+                "only if none apply."
             ),
         },
+        "wait_pr": _prop("string", (
+                "With kind='dependency': the GitHub PR URL you need merged "
+                "(a parent can be done while its PR is still open). The card "
+                "waits in todo and resumes when that PR merges; if the PR "
+                "closes unmerged it goes to a human."
+        )),
         "resume_lane": {
             "type": "string",
             "enum": ["ready", "review"],
