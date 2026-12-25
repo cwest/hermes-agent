@@ -1,10 +1,15 @@
+import type { ReloadMcpResult } from '@hermes/shared'
+
 import { runtimeTranslations } from '@/i18n/runtime'
 import { chatMessageText, toChatMessages } from '@/lib/chat-messages'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
+import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
 import { openCommandPalette } from '@/store/command-palette'
 import { $displayTimestamps, setDisplayTimestampsWindowOverride } from '@/store/display-timestamps'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
 import { $connection } from '@/store/session'
+import { runGatewayRestart } from '@/store/system-actions'
+import { refreshToolMediaOwners } from '@/store/tool-media-owners'
 import type { SessionMessage } from '@/types/hermes'
 
 import type { ClientSessionState } from '../../../types'
@@ -514,6 +519,52 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
     },
     palette: async () => {
       openCommandPalette()
+    },
+    // `/reload mcp [now|always]` and `/reload skills` on the owner's verbs, as the Ink TUI runs them.
+    // reload.mcp reconciles this profile's servers in place (never the teardown of every server) and
+    // owns the approvals.mcp_reload_confirm gate: a typed `now`/`always` rides as its `answer`.
+    reload: async (ctx: C) => {
+      const out = await env.withSlashOutput(ctx)
+
+      if (!out) {
+        return
+      }
+
+      const [sub = '', ...rest] = ctx.arg.trim().split(/\s+/).filter(Boolean)
+      const target = sub.toLowerCase()
+
+      try {
+        if (target === 'mcp') {
+          const answer = rest.join(' ')
+
+          const result = await requestGateway<ReloadMcpResult>('reload.mcp', {
+            session_id: out.sessionId,
+            ...(answer ? { answer } : {})
+          })
+
+          if (result?.status === 'reloaded') {
+            refreshToolMediaOwners()
+          }
+
+          return out.render(result?.message || copy().mcpReloaded)
+        }
+
+        if (target === 'skills') {
+          const result = await requestGateway<{ output?: string }>('skills.reload', { session_id: out.sessionId })
+          invalidateSlashCompletions()
+
+          return out.render(result?.output || copy().skillsReloaded)
+        }
+      } catch (err) {
+        return out.render(errorText(err))
+      }
+
+      out.render(copy().reloadUsage)
+    },
+    // Settings → System's restart, confirm dialog included: it names the machine and every agent that
+    // shares the gateway, and the statusbar indicator carries the progress.
+    restart: async () => {
+      await runGatewayRestart(undefined, { confirm: true })
     },
     history: async (ctx: C) => {
       const out = await env.withSlashOutput(ctx)

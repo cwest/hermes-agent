@@ -147,6 +147,49 @@ def _safe_pid(tool_name: str, *, not_equal: str) -> bool:
     return isinstance(val, str) and val.isdigit() and val != not_equal
 
 
+def _respawn(server: str) -> None:
+    """Kill the stdio child and wait until a call is served by a new one."""
+    pid_before = _call(f"mcp__{server}__pid")["result"]
+    assert "error" in _call(f"mcp__{server}__crash_now")
+    wait_until(lambda: _safe_pid(f"mcp__{server}__pid", not_equal=pid_before),
+               timeout=15.0, what="stdio child respawn with new pid")
+
+
+def test_stdio_respawn_reconciles_a_changed_tool_list(hermes_home, tmp_path: Path) -> None:
+    """A respawned child is a new server binary as far as the tool list goes (an upgrade installed
+    under a running session): the reconnect re-runs tools/list and the registry follows it — a tool
+    the new child advertises is registered, one it dropped is removed — without a manual reload."""
+    marker = tmp_path / "extra-tool"
+    assert register_mcp_servers({"upgrader": stdio_server_config(
+        env={"FAKE_MCP_EXTRA_TOOL_FILE": str(marker)}, extra={"trust": "full"})})
+    assert registry.get_entry("mcp__upgrader__extra") is None
+
+    marker.write_text("1", encoding="utf-8")
+    _respawn("upgrader")
+    wait_until(lambda: registry.get_entry("mcp__upgrader__extra") is not None,
+               timeout=15.0, what="new tool registered after respawn")
+    assert _call("mcp__upgrader__extra")["result"] == "extra"
+
+    marker.unlink()
+    _respawn("upgrader")
+    wait_until(lambda: registry.get_entry("mcp__upgrader__extra") is None,
+               timeout=15.0, what="dropped tool deregistered after respawn")
+    assert registry.get_entry("mcp__upgrader__echo") is not None
+
+
+def test_stdio_respawn_with_the_same_tool_list_leaves_the_registry_untouched(hermes_home) -> None:
+    """An unchanged tool list after a respawn is not a re-registration: every entry stays the same
+    object, so nothing downstream (tool snapshots, the schema cache) sees a change."""
+    assert register_mcp_servers({"steady": stdio_server_config(extra={"trust": "full"})})
+    names = sorted(registry.get_tool_names_for_toolset("mcp-steady"))
+    before = {name: registry.get_entry(name) for name in names}
+
+    _respawn("steady")
+
+    assert sorted(registry.get_tool_names_for_toolset("mcp-steady")) == names
+    assert all(registry.get_entry(name) is entry for name, entry in before.items())
+
+
 def test_stdio_boot_failure_parks_and_reconcile_recovers_after_config_fix(hermes_home) -> None:
     hermes_home.write_config({
         "mcp_servers": {

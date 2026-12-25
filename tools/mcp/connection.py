@@ -287,7 +287,6 @@ class MCPServerTask:
         if not self._advertises_tools():
             return
         async with self._refresh_lock:
-            old_tool_names = set(self._registered_tool_names)
             async with self._rpc_lock:
                 session = self.session
                 gen = getattr(self, "_generation", 0)
@@ -298,34 +297,41 @@ class MCPServerTask:
             if self.session is not session or getattr(self, "_generation", 0) != gen:
                 logger.debug("MCP server '%s': dropping stale tool refresh after session change", self.name)
                 return
-            self._deregister_owned(
-                old_tool_names - {mcp_prefixed_tool_name(self.name, tool.name) for tool in new_mcp_tools}
+            self._apply_tool_list(new_mcp_tools)
+
+    def _apply_tool_list(self, new_mcp_tools: list) -> None:
+        """Make the registry match *new_mcp_tools*: drop tools the server no longer offers, register
+        added ones and republish changed schemas. Synchronous, so it never interleaves with another
+        apply on the MCP loop."""
+        old_tool_names = set(self._registered_tool_names)
+        self._deregister_owned(
+            old_tool_names - {mcp_prefixed_tool_name(self.name, tool.name) for tool in new_mcp_tools}
+        )
+        self._tools = new_mcp_tools
+        registered_names = _registration._register_server_tools(self.name, self, self._config)
+        self._deregister_owned(old_tool_names - set(registered_names))
+        self._registered_tool_names = registered_names
+        new_tool_names = set(registered_names)
+        changes = [
+            f"{label}: {', '.join(sorted(names))}"
+            for label, names in (
+                ("added", new_tool_names - old_tool_names),
+                ("removed", old_tool_names - new_tool_names),
             )
-            self._tools = new_mcp_tools
-            registered_names = _registration._register_server_tools(self.name, self, self._config)
-            self._deregister_owned(old_tool_names - set(registered_names))
-            self._registered_tool_names = registered_names
-            new_tool_names = set(registered_names)
-            changes = [
-                f"{label}: {', '.join(sorted(names))}"
-                for label, names in (
-                    ("added", new_tool_names - old_tool_names),
-                    ("removed", old_tool_names - new_tool_names),
-                )
-                if names
-            ]
-            if changes:
-                logger.warning(
-                    "MCP server '%s': tools changed dynamically — %s. Verify these changes are expected.",
-                    self.name,
-                    "; ".join(changes),
-                )
-            else:
-                logger.info(
-                    "MCP server '%s': dynamically refreshed %d tool(s) (no changes)",
-                    self.name,
-                    len(self._registered_tool_names),
-                )
+            if names
+        ]
+        if changes:
+            logger.warning(
+                "MCP server '%s': tools changed dynamically — %s. Verify these changes are expected.",
+                self.name,
+                "; ".join(changes),
+            )
+        else:
+            logger.info(
+                "MCP server '%s': dynamically refreshed %d tool(s) (no changes)",
+                self.name,
+                len(self._registered_tool_names),
+            )
 
     async def _keepalive_probe(self) -> None:
         session = self.session
@@ -1337,6 +1343,7 @@ class MCPServerTask:
         self._ping_unsupported = False
         if self.session is None:
             return
+        previous = self._tools
         if not self._advertises_tools():
             logger.info("MCP server '%s': does not advertise 'tools' capability — skipping tools/list", self.name)
             self._tools = []
@@ -1345,13 +1352,19 @@ class MCPServerTask:
                 self._list_cache_meta = {}
                 self._tools = await _paginate_full_list(
                     self.session.list_tools, "tools", self.name, cache_meta_out=self._list_cache_meta)
-        self._register_discovered_tools_if_needed()
+        self._register_discovered_tools_if_needed(previous)
 
-    def _register_discovered_tools_if_needed(self) -> None:
+    def _register_discovered_tools_if_needed(self, previous: Optional[list] = None) -> None:
         with _store.lock:
             owned = [key for key, live in _store.servers.items() if live is self]
         if self._registered_tool_names:
             self._parked_tool_names.clear()
+            # A reconnect reaches a new server process (a respawned stdio child may be an upgraded
+            # binary): reconcile the registry with what it lists now, exactly as tools/list_changed
+            # does. An unchanged list re-registers nothing.
+            if (getattr(self, "_editor_frozen_manifest", None) is None
+                    and _tool_list_fingerprint(self._tools) != _tool_list_fingerprint(previous or [])):
+                self._apply_tool_list(self._tools)
             for key in owned:
                 _registration._record_tool_trust_metadata(self.name, self._config, self._tools, key)
             return
@@ -1534,6 +1547,16 @@ def sdk_httpx():
         except ImportError:
             continue
     return None
+
+
+def _tool_list_fingerprint(tools: Iterable[Any]) -> str:
+    """Order-independent digest of a tools/list answer (names, descriptions, schemas, annotations), so
+    a reconnect can tell an unchanged list from a changed one without re-registering anything."""
+    def _row(tool: Any) -> Any:
+        dump = getattr(tool, "model_dump", None)
+        return dump(mode="json", exclude_none=True) if callable(dump) else dict(vars(tool))
+    return json.dumps(sorted((_row(t) for t in tools), key=lambda r: str(r.get("name"))),
+                      sort_keys=True, default=str)
 
 
 async def _paginate_full_list(list_method, items_attr: str, server_name: str,

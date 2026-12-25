@@ -44,5 +44,8 @@ export const enDesktopCommands: DesktopCommandNotices = {
     '/import installs a profile on the gateway host, which is not this machine. Run `hermes profile import <archive>` on that host.',
   timestampsUsage: 'usage: /timestamps [on|off|status]',
   timestampsOn: 'Timestamps: on (this window; set display.timestamps in config.yaml to keep it)',
-  timestampsOff: 'Timestamps: off (this window; set display.timestamps in config.yaml to keep it)'
+  timestampsOff: 'Timestamps: off (this window; set display.timestamps in config.yaml to keep it)',
+  reloadUsage: 'usage: /reload mcp [now|always] | /reload skills — bare /reload (.env) runs in the terminal',
+  mcpReloaded: 'MCP servers reloaded.',
+  skillsReloaded: 'Skills reloaded.'
 }

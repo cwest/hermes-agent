@@ -90,6 +90,8 @@ export type DesktopActionId =
   | 'profile'
   | 'queue'
   | 'reasoning'
+  | 'reload'
+  | 'restart'
   | 'retry'
   | 'rollback'
   | 'save'
@@ -391,6 +393,16 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     argumentMode: 'options'
   },
   { name: '/palette', description: 'Open the command palette', surface: action('palette') },
+  // /reload and /restart run the controls Desktop already has: `reload.mcp` for this chat (the MCP
+  // settings page's reload) and Settings → System's confirmed gateway restart. The owner refuses both
+  // as slash.exec, so they never fall through to it.
+  {
+    name: '/reload',
+    description: 'Reload MCP servers (mcp) or the skills list (skills) for this chat',
+    surface: action('reload'),
+    argumentMode: 'options'
+  },
+  { name: '/restart', description: 'Restart the gateway after confirming', surface: action('restart') },
   {
     name: '/status',
     description: 'Show current session status',
