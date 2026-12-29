@@ -358,6 +358,7 @@ jobs:
             -m "platforms and not integration" \
             -v --tb=short
         env:
+          HERMES_TEST_FILE_TIMEOUT: '600'  # fork: hosted runner; upstream the runner's 300 s default
           HERMES_TEST_SLICE: ${{ matrix.slice || '' }}  # fork: hosted runner; upstream one job per lane
           # Per row: see the matrix comments.
           HERMES_TEST_WORKERS: ${{ matrix.workers }}

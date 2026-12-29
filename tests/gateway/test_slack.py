@@ -85,11 +85,10 @@ def _ensure_slack_mock():
 
 _ensure_slack_mock()
 
-# Patch SLACK_AVAILABLE before importing the adapter
+# Force availability, and the aiohttp an adapter imported earlier without slack_bolt never bound.
 import plugins.platforms.slack.adapter as _slack_mod
 
-_slack_mod.SLACK_AVAILABLE = True
-
+_slack_mod.SLACK_AVAILABLE, _slack_mod.aiohttp = True, _slack_mod.aiohttp or sys.modules["aiohttp"]
 from plugins.platforms.slack.adapter import SlackAdapter
 
 
