@@ -59,6 +59,13 @@ _SUITE_CMD = "just test-all"
 _SUITE_RUN = re.compile(rf"^(\s*)run:\s*{re.escape(_SUITE_CMD)}\s*$")
 _SLICE_ENV = re.compile(r"^\s*HERMES_TEST_SLICE:")
 _TIMING_LIST = "tests/timing_bound.txt"
+# A test file runs in one process, so a lane moved to a slower runner stretches each file's wall
+# time. run_tests_parallel.py raises a slow file's cap from a duration cache only a push to main
+# saves, and the fork integrates elsewhere, so a resized lane takes tests.yml's own 600 s cap
+# (tests/gateway/test_cross_machine_rooms_matrix.py: ~240 s alone on a fast host, past 300 s on
+# macos-latest with 4 workers). A lane that sets its own cap keeps it.
+_FILE_TIMEOUT_ENV = re.compile(r"^\s*HERMES_TEST_FILE_TIMEOUT:")
+LANE_FILE_TIMEOUT = 600
 
 
 def _code(line: str) -> str:
@@ -402,8 +409,12 @@ def _lane_workers(job: list[str]) -> list[str]:
         return out
     for s, e in reversed(_step_spans(out)):
         if any(_RUN_TESTS in _code(ln) for ln in out[s:e]):
-            out[s:e] = _add_env(out[s:e], f"HERMES_TEST_SLICE: ${{{{ matrix.slice || '' }}}}"
-                                          f"  # {MARK} one job per lane")
+            step = _add_env(out[s:e], f"HERMES_TEST_SLICE: ${{{{ matrix.slice || '' }}}}"
+                                      f"  # {MARK} one job per lane")
+            if not any(_FILE_TIMEOUT_ENV.match(ln) for ln in step):
+                step = _add_env(step, f"HERMES_TEST_FILE_TIMEOUT: '{LANE_FILE_TIMEOUT}'"
+                                      f"  # {MARK} the runner's 300 s default")
+            out[s:e] = step
     return out
 
 
