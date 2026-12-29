@@ -320,6 +320,17 @@ def test_matrix_lanes_carrying_their_own_workers_keep_upstreams_per_core_load():
     assert _rewrite(_rewrite(OS_LANES_WORKERS)) == _rewrite(OS_LANES_WORKERS)
 
 
+def test_a_lane_moved_to_a_smaller_runner_gets_the_suites_file_timeout():
+    """A file runs in one process, so a slower core stretches its wall time. The runner raises a
+    slow file's cap from a duration cache that only a push to main saves, which the fork never
+    makes, so an OS lane on the hosted runner gets tests.yml's 600 s cap instead of the flat 300 s."""
+    env = _yaml(_rewrite(OS_LANES_WORKERS))["jobs"]["os"]["steps"][0]["env"]
+    assert env["HERMES_TEST_FILE_TIMEOUT"] == "600"
+    own = OS_LANES_WORKERS.replace("HERMES_TEST_WORKERS: ${{ matrix.workers }}",
+                                   "HERMES_TEST_WORKERS: ${{ matrix.workers }}\n          HERMES_TEST_FILE_TIMEOUT: '900'")
+    assert _yaml(_rewrite(own))["jobs"]["os"]["steps"][0]["env"]["HERMES_TEST_FILE_TIMEOUT"] == "900"
+
+
 def test_the_committed_os_lanes_keep_upstreams_per_core_load():
     """Each committed OS lane runs upstream's workers per core, across runner-ratio slices."""
     mod = _load()
