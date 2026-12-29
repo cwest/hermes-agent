@@ -127,3 +127,75 @@ def test_a_reused_declared_worktree_is_never_moved_onto_the_root(kanban_home, re
 
     assert (again, branch) == (wt, "feature/empty")
     assert _git(wt, "rev-parse", "HEAD") == empty_tip
+
+
+# --- a private https origin ------------------------------------------------
+#
+# The dispatcher's workspace git runs with credential helpers blanked and the
+# global config ignored (GHSA-7x36-8jrh-v4pw), so ``~/.gitconfig``'s
+# ``gh auth git-credential`` never answers. Against a private https origin the
+# ls-remote then failed with "could not read Username", and a reopened card
+# whose branch was deleted on merge was refused instead of cut fresh. The
+# network verbs now go through ``run_git_with_credential_fallback``.
+
+_PRIVATE_URL = "https://github.com/example/private.git"
+_TOKEN = "tok-for-tests"
+
+
+@pytest.fixture
+def private_origin(repos, monkeypatch):
+    """``clone``'s origin is a private https URL that refuses anonymous git;
+    with the token's Authorization header the request is served by the local
+    bare ``origin``."""
+    import base64
+    import types
+
+    from hermes_cli import git_credentials
+
+    clone, origin, pr_tip = repos
+    _git(clone, "remote", "set-url", "origin", _PRIVATE_URL)
+    header = "Authorization: basic " + base64.b64encode(f"x-access-token:{_TOKEN}".encode()).decode()
+    calls: list[tuple[list[str], bool]] = []
+    real_run = subprocess.run
+
+    def fake_run(argv, *args, env=None, **kwargs):
+        authed = header in (env or {}).values()
+        calls.append((list(argv), authed))
+        if not authed:
+            return subprocess.CompletedProcess(
+                argv, 128, "", "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n")
+        return real_run([str(origin) if a in ("origin", _PRIVATE_URL) else a for a in argv],
+                        *args, env=env, **kwargs)
+
+    fake_subprocess = types.SimpleNamespace(**{k: getattr(subprocess, k) for k in dir(subprocess) if not k.startswith("__")})
+    fake_subprocess.run = fake_run
+    monkeypatch.setattr(git_credentials, "subprocess", fake_subprocess)
+    monkeypatch.setattr(git_credentials, "_env_github_token", lambda: _TOKEN)
+    return clone, pr_tip, calls
+
+
+def test_a_deleted_branch_on_a_private_origin_is_cut_fresh(kanban_home, private_origin) -> None:
+    clone, _pr_tip, calls = private_origin
+    wt, branch = kbw._resolve_worktree_workspace(_task(clone, branch_name="topic/deleted-on-merge"))
+    assert branch == "topic/deleted-on-merge"
+    assert _git(wt, "rev-parse", "HEAD") == _git(clone, "rev-parse", "main")
+    assert [authed for argv, authed in calls if "ls-remote" in argv] == [False, True]
+
+
+def test_a_branch_on_a_private_origin_is_fetched_with_the_stored_credential(kanban_home, private_origin) -> None:
+    clone, pr_tip, calls = private_origin
+    wt, _ = kbw._resolve_worktree_workspace(_task(clone, branch_name="feature/pr"))
+    assert _git(wt, "rev-parse", "HEAD") == pr_tip
+    assert any("fetch" in argv and authed for argv, authed in calls)
+
+
+def test_a_private_origin_with_no_credential_is_still_refused(kanban_home, private_origin, monkeypatch) -> None:
+    from hermes_cli import git_credentials
+
+    clone, _pr_tip, _calls = private_origin
+    monkeypatch.setattr(git_credentials, "iter_git_basic_auth", lambda url: iter(()))
+    monkeypatch.setattr(git_credentials, "resolve_git_basic_auth", lambda url: None)
+    task = _task(clone, branch_name="topic/deleted-on-merge")
+    with pytest.raises(RuntimeError, match="could not read Username"):
+        kbw._resolve_worktree_workspace(task)
+    assert _git(clone, "branch", "--list", "topic/deleted-on-merge") == ""

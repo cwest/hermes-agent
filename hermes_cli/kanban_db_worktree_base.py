@@ -8,6 +8,7 @@ fast-forwards such a worktree before it is handed out.
 """
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from typing import Optional
 
@@ -42,6 +43,22 @@ def is_declared_branch(task, branch_name: str) -> bool:
     return bool((task.branch_name or "").strip()) and not task.project_id and branch_name != f"wt/{task.id}"
 
 
+def _origin_git(repo_root: Path, origin_url: str, *args: str, timeout: int):
+    """A network verb against ``origin`` through the workspace git, which blanks
+    credential helpers (GHSA-7x36-8jrh-v4pw). A private https origin's refusal is
+    retried with a credential the user owns (``GH_TOKEN``, ``gh auth token``, a
+    ``git credential fill``), sent as a one-shot header and never persisted."""
+    from hermes_cli._subprocess_compat import FILTER_DISCOVERY_FAILED, workspace_git
+    from hermes_cli.git_credentials import run_git_with_credential_fallback
+    argv = ["-C", str(repo_root), *args]
+    guarded = workspace_git(repo_root)
+    if guarded is None:
+        return subprocess.CompletedProcess(["git", *argv], 1, "", FILTER_DISCOVERY_FAILED)
+    return run_git_with_credential_fallback(
+        [guarded[0], *argv], origin_url, env=guarded[1], capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=timeout, check=False)
+
+
 def ensure_declared_branch(repo_root: Path, branch_name: str) -> None:
     """Fetch a declared ``branch_name`` from ``origin`` when only the remote has it,
     so the worktree starts on the branch's commits rather than a fresh cut from the
@@ -50,14 +67,16 @@ def ensure_declared_branch(repo_root: Path, branch_name: str) -> None:
     raise: a fresh cut would split the work off a branch that may exist."""
     if _kbw._git_branch_exists(repo_root, branch_name):
         return
-    if _kbw._git(repo_root, "remote", "get-url", "origin", timeout=30).returncode != 0:
+    remote = _kbw._git(repo_root, "remote", "get-url", "origin", timeout=30)
+    if remote.returncode != 0:
         return
-    probe = _kbw._git(repo_root, "ls-remote", "--exit-code", "--heads", "origin",
-                      f"refs/heads/{branch_name}", timeout=60)
+    origin_url = (remote.stdout or "").strip()
+    probe = _origin_git(repo_root, origin_url, "ls-remote", "--exit-code", "--heads", "origin",
+                        f"refs/heads/{branch_name}", timeout=60)
     if probe.returncode == 2:
         return
-    fetch = probe if probe.returncode != 0 else _kbw._git(
-        repo_root, "fetch", "--quiet", "origin",
+    fetch = probe if probe.returncode != 0 else _origin_git(
+        repo_root, origin_url, "fetch", "--quiet", "origin",
         f"refs/heads/{branch_name}:refs/heads/{branch_name}", timeout=120)
     if fetch.returncode != 0 or not _kbw._git_branch_exists(repo_root, branch_name):
         detail = (fetch.stderr or fetch.stdout or "").strip() or f"exit {fetch.returncode}"
