@@ -122,7 +122,7 @@ def test_skills_watch_backs_off_at_idle_and_resets_on_change(isolated_watcher, m
         server._broadcast_watched_changes()
         clock[0] += 0.5
 
-    # With idle backoff (5 -> 10 -> 20 -> 30s), 120 s should run <= 8 times (not 60 times at 2 s).
+    # With idle backoff (15 -> 30s), 120 s should run <= 8 times (not 60 times at 2 s).
     assert len(run_times) <= 8
     assert events == []
 
@@ -132,11 +132,12 @@ def test_skills_watch_backs_off_at_idle_and_resets_on_change(isolated_watcher, m
     server._broadcast_watched_changes()
     assert ("skills.changed", {}) in events
 
-    # After a real change, cadence resets to the base interval (5 s), not stuck at 30 s.
+    # After a real change, cadence resets to the base interval, not stuck at 30 s.
+    base = server._CHANGE_WATCHES["skills.changed"][0]
     after_change_t = run_times[-1]
-    clock[0] = after_change_t + 5.5
+    clock[0] = after_change_t + base + 0.5
     server._broadcast_watched_changes()
-    assert run_times[-1] == after_change_t + 5.5
+    assert run_times[-1] == after_change_t + base + 0.5
 
 
 def test_publishing_a_new_scope_without_skill_changes_does_not_broadcast_skills_changed(
@@ -164,14 +165,14 @@ def test_publishing_a_new_scope_without_skill_changes_does_not_broadcast_skills_
 
     # A new session publishes repo_b's scope, with zero disk changes.
     sc._skill_commands_by_key[("local", str(home), str(repo_b))] = {}
-    server._broadcast_watched_changes(now=10.0)
+    server._broadcast_watched_changes(now=15.0)  # first due poll after the 15 s base
     assert events == []
 
     # Installing a real skill in repo_b after its scope was seeded DOES broadcast.
     new_skill = repo_b / ".hermes" / "skills" / "fresh-skill"
     new_skill.mkdir()
     (new_skill / "SKILL.md").write_text("---\nname: fresh-skill\ndescription: d\n---\nbody\n", encoding="utf-8")
-    server._broadcast_watched_changes(now=20.0)
+    server._broadcast_watched_changes(now=45.0)  # the unchanged poll doubled the interval to 30 s
     assert events == [("skills.changed", {})]
 
 
@@ -241,7 +242,7 @@ def test_skill_installed_before_a_new_scope_is_first_watched_still_broadcasts(re
     late.mkdir()
     (late / "SKILL.md").write_text("---\nname: late-skill\ndescription: d\n---\nbody\n", encoding="utf-8")
 
-    server._broadcast_watched_changes(now=10.0)  # first poll that includes B
+    server._broadcast_watched_changes(now=15.0)  # first poll that includes B
     assert events == [("skills.changed", {})]
 
 

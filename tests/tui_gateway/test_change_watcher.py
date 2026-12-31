@@ -622,7 +622,7 @@ def test_skill_installed_from_another_terminal_broadcasts_skills_changed(watcher
     skill.mkdir()
     (skill / "SKILL.md").write_text("---\nname: new-skill\ndescription: d\n---\nbody\n")
     os.utime(skills, (time.time() + 5, time.time() + 5))
-    server._broadcast_watched_changes(now=10.0)
+    server._broadcast_watched_changes(now=15.0)
 
     assert ("skills.changed", {}) in events
 
@@ -659,7 +659,7 @@ def test_a_skill_installed_in_another_sessions_repo_broadcasts_skills_changed(wa
     skill = repo_b / ".hermes" / "skills" / "workspace-only"
     skill.mkdir()
     (skill / "SKILL.md").write_text("---\nname: workspace-only\ndescription: d\n---\nbody\n")
-    server._broadcast_watched_changes(now=10.0)
+    server._broadcast_watched_changes(now=15.0)
     assert ("skills.changed", {}) in events
     token = set_session_cwd(str(repo_b))
     try:
@@ -670,3 +670,33 @@ def test_a_skill_installed_in_another_sessions_repo_broadcasts_skills_changed(wa
 
 def test_projects_sig_omits_profiles_with_no_store(watcher_home):
     assert server._projects_sig() == {}
+
+
+def test_watch_intervals_sit_on_or_above_their_broadcast_floor():
+    """A probe faster than its event's broadcast floor only computes signatures the floor throws away."""
+    expected = {"sessions.changed": 2.0, "skills.changed": 15.0, "cron.changed": 5.0,
+                "platforms.changed": 5.0, "pet.changed": 10.0, "projects.changed": 10.0,
+                "pairing.changed": 10.0, "bot_relay.outbox.pending": 3.0,
+                "model_catalog.changed": 2.0, "groups.changed": 0.5}
+    assert {event: watch[0] for event, watch in server._CHANGE_WATCHES.items()} == expected
+    for event, floor in server._CHANGE_BROADCAST_FLOOR_S.items():
+        assert server._CHANGE_WATCHES[event][0] >= floor or event == "groups.changed"
+
+
+def test_watch_tick_follows_the_fastest_watch():
+    """An open room view is live chat: groups keeps the loop ticking at 0.5 s."""
+    assert server._WATCH_TICK_S == 0.5
+
+
+def test_sessions_probe_does_not_run_between_its_interval(watcher_home, monkeypatch):
+    """A tick before the interval leaves the probe alone: hashing the sessions table four times
+    per 2 s broadcast window is what starved the gateway's event loop."""
+    calls = []
+    interval, _sig, *rest = server._CHANGE_WATCHES["sessions.changed"]  # keeps the fork's payload slot
+    monkeypatch.setitem(server._CHANGE_WATCHES, "sessions.changed",
+                        (interval, lambda: calls.append(1) or ("digest",), *rest))
+
+    server._broadcast_watched_changes(now=0.0)
+    server._broadcast_watched_changes(now=1.0)  # inside the 2 s broadcast floor
+
+    assert calls == [1]

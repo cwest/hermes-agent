@@ -62,13 +62,13 @@ def test_an_unwatched_profile_is_reported_late_and_a_watched_one_at_once(gateway
     gateway.tick(10.0)
     assert gateway.reported() == ["idle"]
 
-    # A client opens a chat on it: the next tick reads it, without waiting out the slow beat.
+    # A client opens a chat on it: the next due sessions probe reads it, without waiting out the slow beat.
     gateway.tick(3.0)
     _write_session_change(gateway.homes["idle"] / "state.db", "moved again")
-    gateway.tick()
+    gateway.tick(2.0)
     assert gateway.reported() == []
     gateway.authorities["idle"].sessions["s"].subscribers["window"] = object()
-    gateway.tick()
+    gateway.tick(2.0)
     assert gateway.reported() == ["idle"]
 
 

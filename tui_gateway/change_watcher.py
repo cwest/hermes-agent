@@ -448,7 +448,7 @@ def _pet_changed_payload() -> dict:
 
 
 # path -> ((file identity, database/WAL mtime), signature, whether that is a fallback). The
-# mtime guard keeps the normal 0.5 s watch pass stat-only; the store is read only after another process
+# mtime guard keeps a normal watch pass stat-only; the store is read only after another process
 # actually commits (and for ``utils.RACY_MTIME_WINDOW_NS`` after it, see _settled_mtime).
 _sessions_db_sig_cache: dict[str, tuple[object, tuple | None, bool]] = {}
 
@@ -1032,32 +1032,44 @@ def _new_scope_moved_since_publish(scope, sig) -> bool:
         return False
 
 
-# event → (check interval, signature fn, payload fn). Signatures are stat-cheap; the interval
-# keeps pricier probes (pet resolves the sheet off disk) off the 0.5s tick. cron/jobs.json
-# moves on edits AND scheduler ticks; gateway_state.json is where the messaging gateway
-# persists platform connect/disconnect/health (the Messaging page's status signal).
+# event → (check interval, signature fn, payload fn). A default is the first interval that can
+# deliver: a probe faster than its event's broadcast floor (``_CHANGE_BROADCAST_FLOOR_S``) only
+# computes signatures it must throw away.
+#   sessions      2 s — sits on the floor; hashing the sessions table is the priciest read here.
+#   skills       15 s — a recursive stat walk over every skill root, and installing a skill is a
+#                       human action, never a hot path.
+#   cron          5 s — cron/jobs.json moves on edits AND scheduler ticks.
+#   platforms     5 s — gateway_state.json: the messaging gateway's connect/disconnect/health.
+#   pet/projects/pairing 10 s — config + sheet, projects.db, profile ledgers.
+#   model_catalog 2 s — an open picker re-reads model.options on this.
+#   bot_relay     3 s — a queued DM envelope reaches the Desktop's push-triggered drain on this.
+#   groups      0.5 s — an open room view is live chat, and its floor is 1 s: this stays the tick.
 _CHANGE_WATCHES: dict[str, tuple[float, Any, Any] | tuple[float, Any, Any, Any]] = {
-    "pet.changed": (2.0, _pet_sig, _pet_changed_payload),
-    "cron.changed": (1.0, lambda: _home_mtime_ns("cron", "jobs.json"), dict),
-    "sessions.changed": (0.5, _sessions_sig, dict, _sessions_changed_payload),
+    "pet.changed": (10.0, _pet_sig, _pet_changed_payload),
+    "cron.changed": (5.0, lambda: _home_mtime_ns("cron", "jobs.json"), dict),
+    "sessions.changed": (2.0, _sessions_sig, dict, _sessions_changed_payload),
     # Projects created/switched by CLI or agent tooling write projects.db without any
     # state.db movement, so sessions.changed never fires and the desktop Projects
     # sidebar goes stale until a manual refresh (#56757).
-    "platforms.changed": (2.0, _platforms_sig, dict),
-    "projects.changed": (2.0, _projects_sig, dict, _projects_changed_payload),
-    "pairing.changed": (2.0, _pairing_sig, dict),
-    "skills.changed": (5.0, _skills_sig, dict, _skills_changed_payload),
+    "platforms.changed": (5.0, _platforms_sig, dict),
+    "projects.changed": (10.0, _projects_sig, dict, _projects_changed_payload),
+    "pairing.changed": (10.0, _pairing_sig, dict),
+    "skills.changed": (15.0, _skills_sig, dict, _skills_changed_payload),
     # A stale /model open revalidates the manifest off-thread; an open picker re-reads model.options on this.
     "model_catalog.changed": (2.0, _model_catalog_sig, dict),
-    # 1s so a queued DM envelope reaches the Desktop's push-triggered drain fast.
-    "bot_relay.outbox.pending": (1.0, _bot_relay_outbox_sig, dict),
+    "bot_relay.outbox.pending": (3.0, _bot_relay_outbox_sig, dict),
     # An open room view re-reads its log delta + status on this; its slow poll is only the backstop.
     # Its payload names what moved: an optional 4th slot, ``fn(previous broadcast signature, current one)``.
     "groups.changed": (0.5, _groups_sig, dict, _groups_changed_payload)}
 
+# The loop only has to tick as fast as its fastest probe: every watch gates itself on its own
+# interval, so a slower tick costs nothing but wakeups and delays no broadcast past its interval.
+_WATCH_TICK_S = max(0.1, min(interval for interval, *_ in _CHANGE_WATCHES.values()))
+
 # state.db moves on every append of a streaming turn and gateway_state.json on
 # in-flight bookkeeping; the floor coalesces bursts to one broadcast per window,
 # trailing edge included (a floored change keeps its old signature, re-fires later).
+# A probe interval under its floor is wasted work, so the defaults above sit on or above these.
 _CHANGE_BROADCAST_FLOOR_S = {"sessions.changed": 2.0, "platforms.changed": 5.0, "groups.changed": 1.0}
 
 # Duty-cycle guard + idle backoff for live monotonic polls (#163930, #165447). A slow signature
@@ -1217,7 +1229,7 @@ def _ensure_skin_watcher() -> None:
 
     def _loop() -> None:
         while True:
-            time.sleep(0.5)
+            time.sleep(_WATCH_TICK_S)
             _watch_pass()
     threading.Thread(target=_loop, name="hermes-change-watcher", daemon=True).start()
 
