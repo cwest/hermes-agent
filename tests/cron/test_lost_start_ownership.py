@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+import sqlite3
 import sys
 import threading
 from datetime import timedelta
@@ -247,6 +248,90 @@ def test_recurring_job_that_lost_its_start_gets_its_occurrence_back(
     assert started == ["hourly"], "the advanced-past occurrence is restored once"
     sched.tick(verbose=False, sync=True)
     assert started == ["hourly"], "and only once"
+
+
+_LEDGER_ERRORS = [
+    pytest.param(lambda: sqlite3.OperationalError("attempt to write a readonly database"),
+                 id="readonly"),
+    pytest.param(lambda: sqlite3.DatabaseError("database disk image is malformed"), id="malformed"),
+    pytest.param(lambda: OSError(5, "Input/output error"), id="oserror"),
+]
+
+
+@pytest.mark.parametrize("make_error", _LEDGER_ERRORS)
+def test_one_shot_whose_start_cas_raises_is_handed_back(home, monkeypatch, caplog, make_error):
+    """The 09:15 shape: the claimed -> running CAS raises on a readonly or swapped ledger. Nothing
+    ran, so the one-shot keeps its dispatch and fires on the next tick, with an ERROR and a
+    failure notice, instead of being spent by the crash path."""
+    from cron import scheduler as sched
+
+    started = _install_runner(monkeypatch)
+    notices = _install_notice_spy(monkeypatch)
+    jobs_mod.save_jobs([_due_job("publish", once=True)])
+    real_cas = sched.mark_execution_running
+
+    def raising_cas(_execution_id):
+        raise make_error()
+
+    monkeypatch.setattr(sched, "mark_execution_running", raising_cas)
+    with caplog.at_level(logging.WARNING, logger="cron.scheduler"):
+        sched.tick(verbose=False, sync=True)
+    monkeypatch.setattr(sched, "mark_execution_running", real_cas)
+
+    assert started == []
+    assert _job("publish")["repeat"]["completed"] == 0, "the dispatch is handed back"
+    assert notices == [("publish", True)]
+    lost = _lost_records(caplog)
+    assert lost and all(r.levelno == logging.ERROR for r in lost)
+
+    sched.tick(verbose=False, sync=True)
+    assert started == ["publish"]
+
+
+@pytest.mark.parametrize("make_error", _LEDGER_ERRORS)
+def test_lost_start_whose_ownership_read_raises_is_still_handed_back(
+        home, monkeypatch, caplog, make_error):
+    """The ownership read after a lost start hits the same bad ledger file. That must not spend
+    the one-shot through the crash path: an unreadable row is not proof another owner runs it."""
+    from cron import executions, scheduler as sched
+
+    started = _install_runner(monkeypatch)
+    _install_notice_spy(monkeypatch)
+
+    def raising_read(_execution_id):
+        raise make_error()
+
+    monkeypatch.setattr(executions, "execution_held_elsewhere", raising_read)
+    _lose_one_start(home, monkeypatch, caplog, _due_job("publish", once=True))
+
+    handed_back = _job("publish")
+    assert handed_back["repeat"]["completed"] == 0, "the dispatch is handed back"
+    assert handed_back["state"] != "completed"
+
+    sched.tick(verbose=False, sync=True)
+    assert started == ["publish"]
+
+
+def test_manual_run_that_lost_its_start_does_not_promise_a_re_fire(home, monkeypatch):
+    """A run-now ahead of the job's next slot is an extra fire: the tick does not re-fire it, so
+    its notice must not say it will be."""
+    from hermes_time import now
+    from cron import scheduler as sched
+    from tools.cronjob_tools import _execute_job_now
+
+    started = _install_runner(monkeypatch)
+    _install_notice_spy(monkeypatch)
+    job = _due_job("hourly", once=False)
+    job["next_run_at"] = (now() + timedelta(minutes=10)).isoformat()
+    jobs_mod.save_jobs([job])
+    monkeypatch.setattr(sched, "mark_execution_running", lambda _execution_id: None)
+
+    _execute_job_now(_job("hourly"))
+
+    assert started == []
+    detail = _job("hourly")["last_fire_error"]["detail"]
+    assert "next tick" not in detail
+    assert "again" in detail, "it tells the user to run it again"
 
 
 def test_lost_start_on_a_row_another_process_runs_is_left_to_that_process(
