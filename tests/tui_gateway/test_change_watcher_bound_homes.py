@@ -101,3 +101,17 @@ def test_followed_skins_of_unwatched_profiles_are_checked_on_the_slow_beat(gatew
 
     assert beats("open") == [step / 2 for step in range(25)]
     assert beats("idle") == [0.0, 10.0]
+
+
+def test_unknown_bindings_probe_every_home(watcher_home, monkeypatch, tmp_path):
+    """Without a gateway owner the watcher cannot tell who is looking, so no home waits for the slow beat."""
+    run_api = types.ModuleType("gateway.run_api")
+    run_api._ACTIVE_RUNNER = None
+    monkeypatch.setitem(sys.modules, "gateway.run_api", run_api)
+    clock = [1000.0]
+    monkeypatch.setattr(server.time, "monotonic", lambda: clock[0])
+    home = tmp_path / "unbound"
+
+    assert server._home_waits("sessions", home) is False
+    clock[0] += 1.0
+    assert server._home_waits("sessions", home) is False
