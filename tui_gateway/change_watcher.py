@@ -552,7 +552,10 @@ def _session_db_content_sig(db_path: Path):
     the subset of columns they have. A failed read after a good digest keeps it:
     digest -> mtime -> digest would broadcast twice.
     """
-    waits = _home_waits("sessions", _resolve_path_cached(db_path.parent))  # first: the seeding read counts as a probe
+    # The slow beat is only consulted when the sessions watch is due, so re-read one sessions interval early:
+    # the next due probe then lands inside the beat instead of a whole interval past it.
+    early = _CHANGE_WATCHES.get("sessions.changed", (0.0,))[0]
+    waits = _home_waits("sessions", _resolve_path_cached(db_path.parent), early=early)  # first: the seeding read counts as a probe
     cached = _sessions_db_sig_cache.get(str(db_path))
     if waits and cached is not None:
         return cached[1]  # the last reading stands in, so nothing reads as moved
@@ -606,9 +609,10 @@ def _bound_homes() -> frozenset[Path] | None:
         return None
 
 
-def _home_waits(watch: str, resolved: Path) -> bool:
+def _home_waits(watch: str, resolved: Path, *, early: float = 0.0) -> bool:
     """Whether *watch* skips the home at *resolved* this pass: nobody is bound to it and it was probed less than
-    ``_UNBOUND_HOME_INTERVAL_S`` ago."""
+    ``_UNBOUND_HOME_INTERVAL_S - early`` ago. A watch probed less often than every pass passes its own interval
+    as *early*, so its unbound homes are still read within the slow beat."""
     global _bound_homes_memo
     now = time.monotonic()
     read_at, bound = _bound_homes_memo
@@ -617,7 +621,7 @@ def _home_waits(watch: str, resolved: Path) -> bool:
         _bound_homes_memo = (now, bound)
     if bound is None or resolved in bound:
         return False
-    if now - _home_probed_at.get((watch, resolved), float("-inf")) < _UNBOUND_HOME_INTERVAL_S:
+    if now - _home_probed_at.get((watch, resolved), float("-inf")) < _UNBOUND_HOME_INTERVAL_S - early:
         return True
     _home_probed_at[watch, resolved] = now
     return False

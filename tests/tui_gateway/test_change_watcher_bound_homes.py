@@ -115,3 +115,21 @@ def test_unknown_bindings_probe_every_home(watcher_home, monkeypatch, tmp_path):
     assert server._home_waits("sessions", home) is False
     clock[0] += 1.0
     assert server._home_waits("sessions", home) is False
+
+
+def test_an_unwatched_profile_is_reported_within_the_slow_beat_on_real_ticks(gateway):
+    """The slow beat is only checked when the sessions watch is due (every 2 s), and a loaded pass
+    stretches each 0.5 s tick. The unbound home must still be read within 10 s of its last read."""
+    gateway.tick()  # seeds every home; idle's read counts as its probe
+    read_at = gateway.clock[0]
+    _write_session_change(gateway.homes["idle"] / "state.db", "moved")
+    gateway.reported()
+
+    reported_at = None
+    while reported_at is None and gateway.clock[0] - read_at < 20.0:
+        gateway.tick(0.6)  # the 0.5 s sleep plus a 0.1 s pass
+        if "idle" in gateway.reported():
+            reported_at = gateway.clock[0]
+
+    assert reported_at is not None
+    assert reported_at - read_at <= 10.0
