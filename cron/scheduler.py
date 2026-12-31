@@ -544,6 +544,7 @@ from cron.scheduler_liveness import (
 from cron.scheduler_bookkeeping import (
     _BoundedCronSessionDB, _classify_delivery_outcome, end_and_release_cron_session)
 from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_result
+from cron.start_ownership import handle_lost_start, mark_running_or_none
 from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelEvent, cancel_reason,
                                clear_cancel, finish_lost_execution,
                                run_job_unless_cancelled as _run_job_unless_cancelled)
@@ -3067,7 +3068,7 @@ def _start_owned_run(job: dict, execution_id: str) -> Optional[contextvars.Token
     lost ownership first. A restart-safe worker already won it by adopting the row."""
     if os.environ.get("_HERMES_CRON_EXTERNAL_WORKER") == execution_id:
         record = get_execution(execution_id)
-    elif (record := mark_execution_running(execution_id)) is None:
+    elif (record := mark_running_or_none(execution_id)) is None:
         return None
     return enter_cron_execution(job, execution_id, record or {})
 
@@ -3134,7 +3135,7 @@ def _run_one_job_body(
         # The identity plugins read via ctx.current_cron_execution() is bound only on that win.
         _identity_token = _start_owned_run(job, execution_id)
         if _identity_token is None:
-            logger.warning("Cron job %s lost execution ownership before start; skipping", job["id"])
+            handle_lost_start(job, execution_id, fire_owner, adapters=adapters, loop=loop)
             return True
 
         # Bind the firing profile's COMPLETE terminal policy for this fire — agent build, run, delivery
