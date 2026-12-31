@@ -3134,7 +3134,9 @@ def _run_one_job_body(
         # The identity plugins read via ctx.current_cron_execution() is bound only on that win.
         _identity_token = _start_owned_run(job, execution_id)
         if _identity_token is None:
-            logger.warning("Cron job %s lost execution ownership before start; skipping", job["id"])
+            from cron.start_ownership import handle_lost_start
+
+            handle_lost_start(job, execution_id, fire_owner, adapters=adapters, loop=loop)
             return True
 
         # Bind the firing profile's COMPLETE terminal policy for this fire — agent build, run, delivery

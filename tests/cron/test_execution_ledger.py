@@ -226,6 +226,35 @@ def test_recovery_does_not_mark_live_process_execution_unknown(monkeypatch, tmp_
     assert executions.latest_execution("still-live")["status"] == "running"
 
 
+def test_recovery_settles_this_process_claims_with_no_run_behind_them(monkeypatch, tmp_path):
+    """A live owner's own ``claimed`` row that it no longer means to start is reconciled, while
+    claims it is about to start and runs it already started are left alone, even when a
+    restored ledger copy shows them back at ``claimed``."""
+    import shutil
+
+    executions = _point_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(executions, "_inflight_execution_ids", set())
+    monkeypatch.setattr(executions, "_never_started_ids", set())
+    pending = executions.create_execution("pending", source="builtin")
+    lost = executions.create_execution("lost", source="builtin")
+    started = executions.create_execution("started", source="builtin")
+    closed = executions.create_execution("closed", source="builtin")
+    snapshot = tmp_path / "claimed-copy.db"
+    shutil.copyfile(executions.EXECUTIONS_FILE, snapshot)
+    executions.note_never_started(lost["id"])
+    executions.mark_execution_running(started["id"])
+    executions.finish_execution(closed["id"], success=True)
+    shutil.copyfile(snapshot, executions.EXECUTIONS_FILE)  # every row back at "claimed"
+
+    assert executions.recover_interrupted_executions() == 2
+    status = {r["job_id"]: (r["status"], r["error"]) for r in executions.list_executions()}
+    assert status["pending"] == ("claimed", None)
+    assert status["started"] == ("claimed", None), "a run this process started is never swept"
+    assert status["lost"] == ("failed", executions._NEVER_STARTED_REASON)
+    assert status["closed"][0] == "unknown"
+    assert executions.mark_execution_running(pending["id"]) is not None
+
+
 def test_restart_marks_interrupted_execution_unknown_without_requeue(tmp_path):
     """Real temp-HERMES_HOME subprocess restart: in-flight is audit-only unknown."""
     home = tmp_path / "home"

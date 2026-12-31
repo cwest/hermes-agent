@@ -49,6 +49,19 @@ FIRER_FINISHED_STATES = frozenset({"completed", "failed", "cancelled"})
 LEDGER_BUSY_TIMEOUT_MS = int(HANDOFF_ADOPTION_GRACE_SECONDS * 1000)
 _lock = threading.RLock()
 _PROCESS_ID = uuid.uuid4().hex
+# Attempts this process claimed and has not finished. A ``claimed`` row of this process outside
+# the set has no run behind it (``_reconcile_own_unstarted``); a started run stays in the set so a
+# restored ledger copy showing it ``claimed`` is never settled out from under it.
+_inflight_execution_ids: set[str] = set()
+# Attempts whose start this process proved it lost before any side effect could run.
+_never_started_ids: set[str] = set()
+_NEVER_STARTED_REASON = (
+    "Never started: this process lost the claim before the run began, so no side effect ran."
+)
+_OWN_CLAIM_ABANDONED_REASON = (
+    "This process holds no run for this claim (the ledger file was replaced or restored "
+    "underneath it); whether side effects ran is unknown."
+)
 
 
 # --- executions ledger --------------------------------------------------------------------------
@@ -277,6 +290,7 @@ def create_execution(
              _process_start_time(pid), now, canonical_instant(scheduled_instant)),
         )
         record = _fetch(conn, execution_id)
+        _inflight_execution_ids.add(execution_id)
     assert record is not None
     _emit_execution_state(record)
     return record
@@ -308,6 +322,7 @@ def mark_execution_handoff_pending(execution_id: str) -> Optional[dict[str, Any]
         )
         if cur.rowcount != 1:
             return None
+        _inflight_execution_ids.discard(execution_id)  # the adopting worker owns it now
         record = _fetch(conn, execution_id)
     _emit_execution_state(record)
     return record
@@ -358,6 +373,61 @@ def mark_execution_running(execution_id: str) -> Optional[dict[str, Any]]:
     return record
 
 
+def note_never_started(execution_id: str) -> None:
+    """Record that this process lost *execution_id*'s claimed -> running transition, so no side
+    effect ran. If the row is present (or reappears, from a restored ledger file) still
+    ``claimed``, the reconcile sweep settles it ``failed`` as never started."""
+    with _lock:
+        _inflight_execution_ids.discard(execution_id)
+        _never_started_ids.add(execution_id)
+
+
+def execution_held_elsewhere(execution_id: str) -> bool:
+    """True when another owner holds the attempt: it was handed to or adopted by another process,
+    or already settled. A row that is absent or still ``claimed`` by this process is not held."""
+    record = get_execution(execution_id)
+    if record is None:
+        return False
+    return not (
+        record["status"] == "claimed" and not record["handoff_pending"]
+        and record["process_id"] == _PROCESS_ID and record["pid"] == os.getpid()
+    )
+
+
+def _reconcile_own_unstarted(conn: sqlite3.Connection, now: str) -> list[str]:
+    """Settle this process's ``claimed`` rows that it no longer means to start.
+
+    Such a row has no run behind it, so nothing will ever finish it: the claim was given up
+    (``note_never_started``), or the ledger file was replaced or restored under this process and
+    brought back a row it already closed. Left alone it reads as a live claim forever (the owner
+    process IS alive). A row whose loss was proved before any side effect is ``failed``; anything
+    else is ``unknown``, since a restored copy may have dropped a later ``running`` stamp.
+    """
+    rows = conn.execute(
+        """SELECT id FROM executions
+           WHERE status='claimed' AND handoff_pending=0 AND process_id=? AND pid=?""",
+        (_PROCESS_ID, os.getpid()),
+    ).fetchall()
+    settled = []
+    for row in rows:
+        execution_id = row["id"]
+        if execution_id in _inflight_execution_ids:
+            continue
+        never_started = execution_id in _never_started_ids
+        cur = conn.execute(
+            """UPDATE executions SET status=?, finished_at=?, error=?
+               WHERE id=? AND status='claimed' AND handoff_pending=0
+                 AND process_id=? AND pid=?""",
+            ("failed" if never_started else "unknown", now,
+             _NEVER_STARTED_REASON if never_started else _OWN_CLAIM_ABANDONED_REASON,
+             execution_id, _PROCESS_ID, os.getpid()),
+        )
+        if cur.rowcount:
+            _never_started_ids.discard(execution_id)
+            settled.append(execution_id)
+    return settled
+
+
 def finish_execution(
     execution_id: str, *, success: bool, error: Optional[str] = None,
     delivery_outcome: Optional[str] = None, cancelled: bool = False,
@@ -375,6 +445,9 @@ def finish_execution(
         from cron.jobs_error_text import sanitize_persisted_error
         detail = sanitize_persisted_error(detail)
     with _transaction() as conn:
+        # Discarded even when the row is gone: should it reappear (a restored ledger file), it
+        # is a claim this process gave up, which the reconcile sweep settles.
+        _inflight_execution_ids.discard(execution_id)
         owner = (_PROCESS_ID, os.getpid())
         cur = conn.execute(
             """UPDATE executions
@@ -549,6 +622,9 @@ def recover_interrupted_executions() -> int:
     stale_after: Optional[float] = None
     stale_after_resolved = False
     with _transaction() as conn:
+        reconciled = _reconcile_own_unstarted(conn, now)
+        changed += len(reconciled)
+        recovered.extend(r for r in (_fetch(conn, i) for i in reconciled) if r is not None)
         rows = conn.execute(
             """SELECT id, status, process_id, pid, process_started_at,
                       handoff_pending, handoff_started_at, claimed_at, progress_at
@@ -675,6 +751,7 @@ def give_up_execution(execution_id: str, *, reason: str) -> bool:
     the owner's later terminal receipt can settle it only once it is marked given up."""
     now = _hermes_now().isoformat()
     with _transaction() as conn:
+        _inflight_execution_ids.discard(str(execution_id))
         cur = conn.execute(
             """UPDATE executions SET status='unknown', finished_at=?, error=?,
                    handoff_pending=0, handoff_started_at=NULL
