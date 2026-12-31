@@ -158,7 +158,7 @@ def test_change_watcher_and_explicit_reload_deliver_fresh_palette(catalog_env, m
 
     # Disk install detected by change_watcher even within the freshness floor.
     _write_skill(skills_dir, "watcher-added")
-    server._broadcast_watched_changes(now=10.0)
+    server._broadcast_watched_changes(now=15.0)  # the first due poll after the 15 s skills base
     assert events == [("skills.changed", {})]
 
     # Client refetches immediately: serves cached quickly, background refresh picks up /watcher-added and notifies.
