@@ -26,7 +26,7 @@ from typing import Any
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.sqlite_safe_read import UntrackableConnectionError
 from persistence.core.errors import PersistenceError
-from persistence.housekeeping.maintenance import SessionChangeWindow, SessionFingerprint
+from persistence.housekeeping.maintenance import SessionChangeDelta, SessionChangeWindow, SessionFingerprint
 
 MAX_TRACKED_ROWS = 10_000
 MAX_DELTA_SESSION_IDS = 64
@@ -111,6 +111,37 @@ def _read_session_window(
     # cannot serve it must read as unknown here, not end the shared watcher thread.
     except (PersistenceError, UntrackableConnectionError, OSError, ValueError, ConfigBackendUnavailable):  # unreadable, locked, foreign or unknown-provider store, or no config backend
         return None
+
+
+def _read_session_delta(
+    db_path: Path | None, since_revision: int, *, busy_timeout_s: float = 0.05,
+) -> SessionChangeDelta | None:
+    """The journaled rows since ``since_revision``, or None when the journal cannot vouch for the span (or the store
+    cannot be read): the caller then reads the window."""
+    if db_path is None or not db_path.is_file():
+        return None
+    from persistence_assembly import open_persistence_reader
+
+    try:
+        with open_persistence_reader(db_path, patience_s=busy_timeout_s, record_init_error=False) as store:
+            return store.maintenance.session_change_delta(
+                since_revision=since_revision, max_ids=MAX_DELTA_SESSION_IDS, max_rows=MAX_TRACKED_ROWS,
+                busy_timeout_s=busy_timeout_s,
+            )
+    # Same unknowns as the window read: any of them means "read the window instead", never a dead watcher thread.
+    except (PersistenceError, UntrackableConnectionError, OSError, ValueError, ConfigBackendUnavailable):
+        return None
+
+
+def _journal_can_vouch(before: ProfileSessionSig | None, after: ProfileSessionSig | None) -> bool:
+    """Whether the delta path may replace the window read: a baseline with fingerprints and a revision to diff
+    against, trigger-kept revisions on both sides, and nothing that forces a full refresh anyway."""
+    return (
+        before is not None and after is not None
+        and before.fingerprints is not None and before.revision is not None
+        and _revision_cookie(before.sig) is not None and _revision_cookie(after.sig) is not None
+        and not _requires_full_refresh(before, after)
+    )
 
 
 def _is_mtime_fallback(sig: Any) -> bool:
@@ -212,6 +243,13 @@ def diff_profile_sessions(
     journal names since the baseline's revision; when the journal cannot cover that span, the store
     crosses the window size, or too many rows left the window, this falls back to a full refresh.
     """
+    if _journal_can_vouch(before, after):
+        assert before is not None and after is not None and before.fingerprints is not None
+        assert before.revision is not None
+        delta = _read_session_delta(after.db_path, before.revision)
+        if delta is not None:
+            return _diff_from_delta(profile, before, after, delta, log)
+
     before_fps = before.fingerprints if before is not None else None
     window = (
         _read_session_window(after.db_path, before_fps or (), before.revision if before is not None else None)
@@ -242,7 +280,20 @@ def diff_profile_sessions(
     current = {**window.outside, **window.rows}
     changed_ids = sorted(sid for sid, fp in current.items() if before_fps.get(sid) != fp)
     deleted_ids = sorted({sid for sid in (*before_fps, *(window.touched or ())) if sid not in current})
+    return _notice(profile, before_fps, current, changed_ids, deleted_ids, log)
 
+
+def _notice(
+    profile: str,
+    before_fps: Mapping[str, SessionFingerprint],
+    current: Mapping[str, SessionFingerprint],
+    changed_ids: list[str],
+    deleted_ids: list[str],
+    log: ChangeNoticeLog,
+) -> dict[str, Any] | None:
+    """The notice for a diff: None when nothing visible moved, a full refresh for bulk or lineage changes, else the
+    changed and deleted ids with whether the project tree moved."""
+    full_refresh = {"profile": profile, "full_refresh": True, "tree_changed": True}
     if not changed_ids and not deleted_ids:
         # Revision moved and reverted within the floor window; nothing visible differs.
         return None
@@ -268,3 +319,27 @@ def diff_profile_sessions(
     if deleted_ids:
         entry["deleted_ids"] = deleted_ids
     return entry
+
+
+def _diff_from_delta(
+    profile: str, before: ProfileSessionSig, after: ProfileSessionSig, delta: SessionChangeDelta, log: ChangeNoticeLog,
+) -> dict[str, Any] | None:
+    """``diff_profile_sessions`` over only the journaled rows: the journal names every row whose projection moved,
+    so the baseline plus those rows is what a window read would have compared."""
+    before_fps = before.fingerprints
+    assert before_fps is not None
+    current = dict(before_fps)
+    for sid in delta.touched:
+        if sid in delta.rows:
+            current[sid] = delta.rows[sid]
+        else:
+            current.pop(sid, None)
+    after.fingerprints, after.revision, after.truncated = current, delta.revision, delta.overflow
+
+    full_refresh = {"profile": profile, "full_refresh": True, "tree_changed": True}
+    if delta.overflow != before.truncated:  # crossing the window size: the old baseline cannot vouch for it
+        return {**full_refresh, "seq": log.next_sessions_seq(profile)}
+
+    changed_ids = sorted(sid for sid, fp in delta.rows.items() if before_fps.get(sid) != fp)
+    deleted_ids = sorted(sid for sid in delta.touched if sid not in delta.rows)
+    return _notice(profile, before_fps, current, changed_ids, deleted_ids, log)
