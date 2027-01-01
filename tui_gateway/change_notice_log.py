@@ -341,5 +341,9 @@ def _diff_from_delta(
         return {**full_refresh, "seq": log.next_sessions_seq(profile)}
 
     changed_ids = sorted(sid for sid, fp in delta.rows.items() if before_fps.get(sid) != fp)
-    deleted_ids = sorted(sid for sid in delta.touched if sid not in delta.rows)
+    # As the window read does: a vanished row the baseline never held is news only when the baseline is a partial
+    # window (the row may have been outside it); in a store the window covers whole, no client ever saw it.
+    deleted_ids = sorted(
+        sid for sid in delta.touched if sid not in delta.rows and (sid in before_fps or before.truncated)
+    )
     return _notice(profile, before_fps, current, changed_ids, deleted_ids, log)
