@@ -34,7 +34,9 @@ def store(tmp_path):
     ("UPDATE sessions SET archived = 1 WHERE id = 's3'",),
     ("UPDATE sessions SET title = 'A' WHERE id = 's0'", "DELETE FROM sessions WHERE id = 's4'",
      "INSERT INTO sessions(id, source, title, started_at, last_activity_at) VALUES ('n2', 'cli', 'B', 11, 11)"),
-], ids=["rename", "insert", "delete", "archive", "mixed"])
+    ("INSERT INTO sessions(id, source, title, started_at, last_activity_at) VALUES ('brief', 'cli', 'x', 12, 12)",
+     "DELETE FROM sessions WHERE id = 'brief'", "UPDATE sessions SET title = 'C' WHERE id = 's1'"),
+], ids=["rename", "insert", "delete", "archive", "mixed", "created-and-deleted"])
 def test_delta_and_window_paths_produce_the_same_notice(store, tmp_path, monkeypatch, statements):
     window_home = tmp_path / "window-home"
     window_home.mkdir()
@@ -64,16 +66,23 @@ def test_delta_baseline_carries_forward(store, monkeypatch):
     assert watcher.poll()["session_ids"] == ["s2"]  # s1 is in the carried baseline, not re-reported
 
 
-def test_a_session_created_and_deleted_in_one_span_is_reported_deleted(store, monkeypatch):
+def test_a_session_no_client_saw_is_not_reported_deleted(store, monkeypatch):
+    """Created and deleted between two broadcasts of a store inside the window: the window read never saw it, so
+    neither does the delta (no extra notice, no tree refetch, no count toward the bulk cap)."""
     watcher = _Watcher(store)
     monkeypatch.setattr(change_notice_log, "_read_session_window", _refuse_window)
     watcher.write(
         "INSERT INTO sessions(id, source, title, started_at, last_activity_at) VALUES ('brief', 'cli', 'x', 12, 12)",
         "DELETE FROM sessions WHERE id = 'brief'",
+    )
+    assert watcher.poll() is None
+    watcher.write(
+        "INSERT INTO sessions(id, source, title, started_at, last_activity_at) VALUES ('brief2', 'cli', 'x', 13, 13)",
+        "DELETE FROM sessions WHERE id = 'brief2'",
         "UPDATE sessions SET title = 'Moved' WHERE id = 's0'",
     )
-    notice = watcher.poll()
-    assert notice["session_ids"] == ["s0"] and notice["deleted_ids"] == ["brief"]
+    assert watcher.poll() == {"profile": "default", "seq": 1, "full_refresh": False, "tree_changed": False,
+                              "session_ids": ["s0"]}
 
 
 def test_crossing_the_window_size_still_full_refreshes(store, monkeypatch):
