@@ -27,7 +27,7 @@ from persistence.core.identity import SessionId
 from persistence.housekeeping.maintenance import (
     SESSION_CHANGE_JOURNAL, SESSION_PROJECTION_FIELDS,
     STALE_OPEN_EMPTY_MIN_AGE, STALE_OPEN_EMPTY_SOURCES,
-    PruneCandidate, PruneCriteria, PruneReclaimEstimate, PruneResult, SessionChangeWindow, SessionFingerprint, TreeServeFacts,
+    PruneCandidate, PruneCriteria, PruneReclaimEstimate, PruneResult, SessionChangeDelta, SessionChangeWindow, SessionFingerprint, TreeServeFacts,
     session_fingerprints,
 )
 
@@ -773,6 +773,22 @@ class SQLiteSessionMaintenance(SessionPortability):
                 if own_snapshot and conn.in_transaction:
                     conn.rollback()
 
+    def session_change_delta(self, *, since_revision: int, max_ids: int, max_rows: int, busy_timeout_s: float = 0.05) -> Optional[SessionChangeDelta]:
+        if max_ids < 0 or max_rows < 0:
+            raise ValueError("max_ids and max_rows must be non-negative")
+        with translated(), self._store.holder()._read_ctx_with_timeout(busy_timeout_s) as conn:
+            own_snapshot = not conn.in_transaction
+            if own_snapshot:
+                conn.execute("BEGIN")
+            try:
+                available = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+                if "id" not in available:
+                    return None
+                return _change_delta(conn, available, since_revision, max_ids, max_rows)
+            finally:
+                if own_snapshot and conn.in_transaction:
+                    conn.rollback()
+
     def retained_tree_is_live(self, worktree_path: str, *, pending_only: bool = False) -> bool:
         inside = _inside_tree(worktree_path)
         with translated(), self._store.holder()._read_ctx_with_timeout(_WORKTREE_READ_BUSY_S) as conn:
@@ -826,14 +842,50 @@ def _journaled_ids(conn: sqlite3.Connection, since: Optional[int], revision: Opt
     return frozenset(row[0] for row in rows) if len(rows) == revision - since else None
 
 
+def _projection_columns(available: set[str], fields: tuple[str, ...]) -> tuple[str, Optional[int]]:
+    """The SELECT list a fingerprint reads (projection fields, then the branch flag when ``model_config`` exists) and
+    the flag's index."""
+    if "model_config" not in available:
+        return ", ".join(fields), None
+    branch_expr = ", CASE WHEN json_valid(model_config) AND json_extract(model_config, '$._branched_from') IS NOT NULL THEN 1 ELSE 0 END"
+    return ", ".join(fields) + branch_expr, len(fields)
+
+
+def _fingerprints_of(
+    tuples: sqlite3.Cursor, columns: str, fields: tuple[str, ...], branch_idx: Optional[int], ids: Collection[str],
+) -> dict[str, SessionFingerprint]:
+    """Fingerprints of the rows of ``ids`` that exist, read in whole queries under the bound-parameter limit."""
+    ordered = sorted(ids)
+    found: dict[str, SessionFingerprint] = {}
+    for start in range(0, len(ordered), _OUTSIDE_IDS_PER_QUERY):
+        chunk = ordered[start:start + _OUTSIDE_IDS_PER_QUERY]
+        found.update(session_fingerprints(tuples.execute(
+            f"SELECT {columns} FROM sessions WHERE id IN ({', '.join('?' * len(chunk))})", chunk,
+        ), fields, branch_idx=branch_idx))
+    return found
+
+
+def _change_delta(
+    conn: sqlite3.Connection, available: set[str], since_revision: int, max_ids: int, max_rows: int,
+) -> Optional[SessionChangeDelta]:
+    revision = _journal_revision(conn)
+    touched = _journaled_ids(conn, since_revision, revision)
+    if revision is None or touched is None or len(touched) > max_ids:
+        return None
+    fields = tuple(col for col in SESSION_PROJECTION_FIELDS if col in available)
+    columns, branch_idx = _projection_columns(available, fields)
+    tuples = conn.cursor()
+    tuples.row_factory = None
+    rows = _fingerprints_of(tuples, columns, fields, branch_idx, touched)
+    overflow = conn.execute("SELECT 1 FROM sessions LIMIT 1 OFFSET ?", (max_rows,)).fetchone() is not None
+    return SessionChangeDelta(revision, touched, rows, overflow)
+
+
 def _change_window(
     conn: sqlite3.Connection, fields: tuple[str, ...], available: set[str], named_ids: Collection[str],
     since_revision: Optional[int], max_rows: int, max_outside: int,
 ) -> Optional[SessionChangeWindow]:
-    has_branch_col = "model_config" in available
-    branch_expr = ", CASE WHEN json_valid(model_config) AND json_extract(model_config, '$._branched_from') IS NOT NULL THEN 1 ELSE 0 END" if has_branch_col else ""
-    branch_idx = len(fields) if has_branch_col else None
-    columns = ", ".join(fields) + branch_expr
+    columns, branch_idx = _projection_columns(available, fields)
     revision = _journal_revision(conn)
     # Plain tuples for the fingerprinted reads: the pool's Row factory costs a conversion per row.
     tuples = conn.cursor()
@@ -857,12 +909,7 @@ def _change_window(
     missing = sorted({sid for sid in (*named_ids, *(touched or ())) if sid not in rows})
     if len(missing) > max_outside:
         return SessionChangeWindow(rows, None, True, revision, touched)
-    outside: dict[str, SessionFingerprint] = {}
-    for start in range(0, len(missing), _OUTSIDE_IDS_PER_QUERY):
-        chunk = missing[start:start + _OUTSIDE_IDS_PER_QUERY]
-        outside.update(session_fingerprints(tuples.execute(
-            f"SELECT {columns} FROM sessions WHERE id IN ({', '.join('?' * len(chunk))})", chunk,
-        ), fields, branch_idx=branch_idx))
+    outside = _fingerprints_of(tuples, columns, fields, branch_idx, missing)
     return SessionChangeWindow(rows, outside, True, revision, touched)
 
 register_repository("maintenance", SQLiteSessionMaintenance)

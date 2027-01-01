@@ -140,3 +140,18 @@ def test_activity_ties_go_to_the_newest_start(backend, scope_a):
     # CONTRACT: sessions tied on activity are windowed newest start first.
     assert sorted(_window(store, max_rows=1).rows) == ["third"]
     assert sorted(_window(store, max_rows=2).rows) == ["second", "third"]
+
+
+def test_a_delta_is_answered_only_where_the_journal_can_vouch_for_it(backend, scope_a):
+    store = backend.open(scope_a)
+    _seed(store, ["a", "b"])
+    base = _window(store)
+    store.sessions.set_title(SessionId("a"), "renamed")
+    delta = store.maintenance.session_change_delta(since_revision=base.revision or 0, max_ids=64, max_rows=10_000)
+    if base.revision is None:
+        # CONTRACT: a backend without a change journal never claims a delta; its caller reads the window.
+        assert delta is None
+        return
+    # CONTRACT: with a journal, the delta names the edited session and fingerprints it as the window does.
+    assert delta.touched == frozenset({"a"})
+    assert delta.rows == {"a": _window(store).rows["a"]}
