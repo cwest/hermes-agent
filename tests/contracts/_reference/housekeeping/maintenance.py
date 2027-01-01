@@ -37,6 +37,7 @@ from persistence.housekeeping.maintenance import (
     PruneCriteria,
     PruneReclaimEstimate,
     PruneResult,
+    SessionChangeDelta,
     SessionChangeWindow,
     SessionExport,
     SessionExportRow,
@@ -700,6 +701,11 @@ class InMemoryMaintenance:
             return SessionChangeWindow(rows, None, True)
         outside = session_fingerprints((values[sid] for sid in missing if sid in values), SESSION_PROJECTION_FIELDS)
         return SessionChangeWindow(rows, outside, True)
+
+    def session_change_delta(self, *, since_revision: int, max_ids: int, max_rows: int, busy_timeout_s: float = 0.05) -> Optional[SessionChangeDelta]:
+        if max_ids < 0 or max_rows < 0:
+            raise ValueError("max_ids and max_rows must be non-negative")
+        return None  # No change journal is kept, so no span can be vouched for.
 
     def _inside(self, worktree_path: str) -> list[Mapping[str, Any]]:
         inside = _inside_tree(worktree_path)

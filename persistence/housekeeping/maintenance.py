@@ -181,6 +181,21 @@ class SessionChangeWindow:
     revision: Optional[int] = None
     touched: Optional[frozenset[str]] = None
 
+
+@dataclass(frozen=True, slots=True)
+class SessionChangeDelta:
+    """What ``session_change_delta`` read in one snapshot.
+
+    ``touched`` is every session the change journal names for revisions after the caller's ``since_revision`` up to
+    ``revision``; ``rows`` fingerprints those of them that still exist (a touched id missing from ``rows`` was
+    deleted). ``overflow`` is whether the store holds more sessions than the caller's ``max_rows``.
+    """
+
+    revision: int
+    touched: frozenset[str]
+    rows: Mapping[str, SessionFingerprint]
+    overflow: bool
+
 #: One exported transcript row: the stored row ``MessageRepository.read_transcript`` serves; ``as_wire_row()`` is its exported wire dict.
 ExportedMessage = TranscriptRow
 
@@ -508,6 +523,10 @@ class SessionMaintenance(Protocol):
 
     def session_change_window(self, *, max_rows: int, named_ids: Collection[str] = (), since_revision: Optional[int] = None, max_outside: int, busy_timeout_s: float = 0.05) -> Optional[SessionChangeWindow]:
         """One read, in one snapshot, of what the change watcher diffs (tui_gateway/change_notice_log.py): fingerprints over the ``SESSION_PROJECTION_FIELDS`` the store has, of every session, or, when there are more than ``max_rows``, of the newest ``max_rows`` by ``COALESCE(last_activity_at, started_at)`` then ``started_at``, both descending. With overflow, ``touched`` is read for ``(since_revision, revision]`` and ``outside`` fingerprints the sessions of ``named_ids`` and ``touched`` not in the window (None when more than ``max_outside`` of those ids are not in it). A negative ``max_rows`` or ``max_outside`` raises ``ValueError``. A backend that keeps no change journal answers ``revision`` and ``touched`` None, so its caller full-refreshes a store over ``max_rows`` on every change. None when the store has no ``sessions`` table with an ``id`` column, or overflows without both activity columns. Contention past ``busy_timeout_s`` on the verb's reads raises ``StoreContention``; opening the handle waits the handle's own patience (``open_persistence_reader(..., patience_s=...)``)."""
+        ...
+
+    def session_change_delta(self, *, since_revision: int, max_ids: int, max_rows: int, busy_timeout_s: float = 0.05) -> Optional[SessionChangeDelta]:
+        """One read, in one snapshot, of only the sessions the change journal names for ``(since_revision, revision]``: the change watcher's cheap path, so a diff costs what changed instead of a ``session_change_window`` of up to ``max_rows`` rows. Fingerprints are the ones ``session_change_window`` computes. None whenever the journal cannot vouch for the span: no ``sessions`` table with an ``id`` column, a missing revision trigger or journal, a span the journal no longer wholly covers, or more than ``max_ids`` distinct sessions touched; the caller then falls back to ``session_change_window``. A backend that keeps no change journal always answers None. A negative ``max_ids`` or ``max_rows`` raises ``ValueError``. Contention past ``busy_timeout_s`` raises ``StoreContention``."""
         ...
 
     def retained_tree_is_live(self, worktree_path: str, *, pending_only: bool = False) -> bool:
